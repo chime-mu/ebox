@@ -29,11 +29,15 @@ defmodule Ebox.Web do
     :persistent_term.put(__MODULE__, %{archive: archive, port: port, secret: secret})
     {:ok, _} = Jobs.start_link()
     {:ok, _} = Ebox.Web.Conns.start_link()
+    {:ok, _} = Ebox.Web.Host.start_link(archive: archive, url: &letter_url/1)
     Bandit.start_link(plug: __MODULE__, ip: {127, 0, 0, 1}, port: port)
   end
 
   defp config, do: :persistent_term.get(__MODULE__)
   defp archive, do: config().archive
+
+  @doc "The address of a letter's own page."
+  def letter_url(key), do: "http://127.0.0.1:#{config().port}/letter/#{key}"
 
   @doc "The address of the app, or of one letter in it."
   def url(key \\ nil),

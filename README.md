@@ -42,6 +42,10 @@ Each letter is stored as its files (the letter, then attachments) next to a
 `.json` holding what the service knows about it: sender, dates, reply
 deadline, read state, the folder it came from and the size of every file.
 
+Other programs may read the archive; [The archive as an interface](docs/interface-archive.md)
+says what stays stable. `~/Mail` here is an example: where a machine keeps
+its archive is `provides.archive` in `system.json`.
+
 Reading your mail with Ebox does not change it. Digital Post is read without
 side effects. e-Boks marks a letter read when it is downloaded, so Ebox marks
 letters that were unread as unread again right afterwards.

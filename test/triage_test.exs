@@ -272,7 +272,10 @@ defmodule Ebox.TriageTest do
     conn = get.("/letter/#{l.key}")
     assert conn.status == 200
     assert conn.resp_body =~ "Personligt brev"
-    assert conn.resp_body =~ ~s(<iframe class="viewer" src="/letter/#{l.key}/file/0#view=FitH&navpanes=0")
+
+    assert conn.resp_body =~
+             ~s(<iframe class="viewer" src="/letter/#{l.key}/file/0#view=FitH&navpanes=0")
+
     assert conn.resp_body =~ "Bilag"
     assert conn.resp_body =~ ~s(name="from" value="letter")
     assert conn.resp_body =~ ~s(<nav id="list")
@@ -297,6 +300,94 @@ defmodule Ebox.TriageTest do
     assert Plug.Conn.get_resp_header(conn, "content-security-policy") == []
 
     assert get.("/letter/nope").status == 404
+  end
+
+  test "attention: near deadlines, new important letters, and always 5 old ones", %{
+    archive: archive
+  } do
+    alias Ebox.Attention
+    today = ~D[2026-11-22]
+
+    important =
+      &Letter.update_meta!(&1, fn m -> Map.put(m, "evaluation", %{"important" => true}) end)
+
+    for id <- ["N1", "N2"], do: important.(letter(archive, id))
+    why = fn list -> for {l, why, _} <- list, do: {l.id, why} end
+
+    # The first time, the cut-off is set to today: all of it is clean-up.
+    assert [
+             {"msg-4", "Svarfrist var 20/11"},
+             {_, "Oprydning, 2 tilbage"},
+             {_, "Oprydning, 2 tilbage"}
+           ] =
+             why.(Attention.list(archive, today))
+
+    assert %{"since" => "2026-11-22", "cleanup" => 5} =
+             archive |> Attention.path() |> File.read!() |> JSON.decode!()
+
+    # Always the same number: dealing with one brings in the next.
+    File.write!(Attention.path(archive), JSON.encode!(%{"since" => "2026-11-22", "cleanup" => 1}))
+    assert [{"msg-4", _}, {first, "Oprydning, 2 tilbage"}] = why.(Attention.list(archive, today))
+    Letter.update_meta!(letter(archive, first), &Map.delete(&1, "evaluation"))
+    assert [{"msg-4", _}, {other, "Oprydning, 1 tilbage"}] = why.(Attention.list(archive, today))
+    assert other != first
+
+    # Letters from after the cut-off are new, not clean-up.
+    File.write!(Attention.path(archive), JSON.encode!(%{"since" => "1970-01-01"}))
+    assert {other, "Vigtigt brev"} in why.(Attention.list(archive, today))
+  end
+
+  test "a host finds Ebox in :pg and gets its letters by ref", %{archive: archive} do
+    url = fn key -> "http://127.0.0.1:4100/letter/#{key}" end
+    pid = start_supervised!({Ebox.Web.Host, archive: archive, url: url})
+    assert pid in :pg.get_members(:mu, {:mu_system, "ebox"})
+    call = &GenServer.call(pid, {:mu, 1, &1})
+
+    assert {:ok, %{"kinds" => ["message"], "actions" => []}} = call.(:describe)
+    assert {:error, :unsupported} = GenServer.call(pid, {:mu, 2, :describe})
+
+    # A subject that is markup stays text.
+    n2 = letter(archive, "N2")
+
+    n2 =
+      Letter.update_meta!(n2, fn meta ->
+        meta
+        |> put_in(["message", "subject"], "Brev <script>x</script> & svar")
+        |> Map.put("evaluation", %{
+          "important" => true,
+          "respondBy" => Date.to_iso8601(Date.add(Date.utc_today(), 5))
+        })
+      end)
+
+    ref = Ebox.Web.Host.ref(n2)
+    assert ref == "ebox:message:e-boks/own/N2"
+
+    {:ok, chip} = call.({:render, ref, "chip"})
+    {:ok, card} = call.({:render, ref, "card"})
+
+    for html <- [chip, card] do
+      assert html =~ "Brev &lt;script&gt;x&lt;/script&gt; &amp; svar"
+      refute html =~ ~r/<script|style=|\son\w+=/
+    end
+
+    assert card =~ "mu-status--bad"
+    assert {:ok, "http://127.0.0.1:4100/letter/" <> key} = call.({:locate, ref})
+    assert key == n2.key
+
+    assert {:ok, items} = call.(:attention)
+    assert %{"why" => "Svarfrist " <> _, "due" => due} = Enum.find(items, &(&1["ref"] == ref))
+    assert length(items) <= 7
+    assert due == Date.to_iso8601(Date.add(Date.utc_today(), 5))
+    refute Enum.any?(items, &(&1["ref"] =~ "/S1"))
+
+    assert {:ok, [^ref]} = call.({:search, "SVAR banken"})
+    assert {:ok, all} = call.({:search, ""})
+    assert ref in all
+
+    for bad <- ["ebox:message:skal-check-findes-ikke", "ebox:message:e-boks/own/nope", "x"] do
+      assert {:error, :unknown_ref} = call.({:render, bad, "card"})
+      assert {:error, :unknown_ref} = call.({:locate, bad})
+    end
   end
 
   defp form(conn),

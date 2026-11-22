@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "name": "ebox",
+  "title": "Ebox (e-Boks og Digital Post)",
+  "port": 4100,
+  "start": "elixir --sname ebox@localhost -S mix ebox.web @{ebox.archive}",
+  "provides": {
+    "archive": "~/Documents/e-boks"
+  }
+}

@@ -110,6 +110,52 @@ defmodule Ebox.ArchiveTest do
     assert "0 new message(s) in #{archive}" in lines()
   end
 
+  test "the archive keeps its published contract (docs/interface-archive.md)", %{
+    archive: archive
+  } do
+    Mix.Tasks.Ebox.Archive.run([archive])
+    flush()
+
+    letters = Path.wildcard(Path.join(archive, "*/*/**/*.json"))
+    assert Enum.any?(letters, &(&1 =~ "Post fra virksomheder"))
+    assert Enum.any?(letters, &(&1 =~ "Post fra det offentlige"))
+
+    for path <- letters do
+      meta = path |> File.read!() |> JSON.decode!()
+      [mailbox, system | _] = Path.split(Path.relative_to(path, archive))
+
+      assert meta["source"] in ["e-boks", "digitalpost"]
+
+      assert system ==
+               if(meta["source"] == "e-boks",
+                 do: "Post fra virksomheder",
+                 else: "Post fra det offentlige"
+               )
+
+      assert meta["mailbox"] == mailbox
+      assert is_binary(meta["mailboxId"]) or is_integer(meta["mailboxId"])
+      assert is_binary(meta["message"]["id"]) and meta["message"]["id"] != ""
+      assert is_list(meta["folder"]) and Enum.all?(meta["folder"], &is_binary/1)
+
+      assert [_ | _] = meta["files"]
+
+      for f <- meta["files"] do
+        assert is_nil(f["size"]) or is_integer(f["size"])
+        assert File.regular?(Path.join(Path.dirname(path), f["name"]))
+      end
+
+      if meta["source"] == "e-boks" do
+        assert Map.has_key?(meta["message"], "subject")
+        assert Map.has_key?(meta["message"], "received")
+        assert is_map(meta["message"]["sender"])
+      else
+        assert Map.has_key?(meta["message"], "label")
+        assert meta["message"]["receivedDateTime"] =~ ~r/Z$/
+        assert is_map(meta["message"]["sender"])
+      end
+    end
+  end
+
   test "verify passes a complete archive and names what is missing or damaged", %{
     archive: archive
   } do
