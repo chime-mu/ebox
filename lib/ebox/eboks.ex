@@ -122,6 +122,15 @@ defmodule Ebox.Eboks do
   def update(eb, mailbox, %Message{} = message, patch) when is_map(patch),
     do: GenServer.call(eb, {:update, mailbox, message, patch}, @timeout)
 
+  @doc """
+  Creates a folder named `name` under the folder `parent_id` (nil: at the
+  top) and returns it as `folders/2` lists it.
+  """
+  @spec create_folder(eb, mailbox(), String.t(), String.t() | nil) ::
+          {:ok, folder()} | {:error, Error.t()}
+  def create_folder(eb, mailbox, name, parent_id \\ nil),
+    do: GenServer.call(eb, {:create_folder, mailbox, name, parent_id}, @timeout)
+
   ## GenServer
 
   @impl true
@@ -273,6 +282,29 @@ defmodule Ebox.Eboks do
     with {:ok, _} <-
            request(:update, :post, message_path(message), mailbox, [json: patch], state),
          do: :ok
+  end
+
+  # The app's `POST mail/folders`. Its answer is not relied on: the folder is
+  # looked up afterwards, as the folder list shows it.
+  defp run({:create_folder, mailbox, name, parent_id}, state) do
+    body = if parent_id, do: %{name: name, parentFolderId: int_id(parent_id)}, else: %{name: name}
+
+    with {:ok, _} <- request(:create_folder, :post, "/mail/folders", mailbox, [json: body], state),
+         {:ok, folders} <- run({:folders, mailbox}, state) do
+      parent = parent_id && to_string(parent_id)
+
+      case Enum.find(folders, &(&1.name == name and &1.parent_id == parent)) do
+        nil -> {:error, Error.new(:create_folder, "e-Boks does not list the new folder #{name}")}
+        folder -> {:ok, folder}
+      end
+    end
+  end
+
+  defp int_id(id) do
+    case Integer.parse(to_string(id)) do
+      {n, ""} -> n
+      _ -> id
+    end
   end
 
   defp message_path(message), do: "/mail/folders/#{message.folder_id}/messages/#{message.id}"

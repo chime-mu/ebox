@@ -18,7 +18,8 @@ defmodule Ebox.FakeEboksApi do
       device_id: opts[:device_id],
       messages: opts[:eboks_messages] || default_messages(),
       writes: [],
-      content_reads: []
+      content_reads: [],
+      new_folders: []
     }
   end
 
@@ -72,8 +73,38 @@ defmodule Ebox.FakeEboksApi do
     ])
   end
 
-  defp route("GET", ["mail", "folders"], "own", conn, _) do
-    Req.Test.json(conn, [
+  defp route("GET", ["mail", "folders"], user, conn, agent) do
+    created =
+      for {^user, folder} <- Agent.get(agent, & &1.eboks.new_folders), do: folder
+
+    Req.Test.json(conn, folders(user) ++ created)
+  end
+
+  # The app's folder creation: name and parent in the body, the share in
+  # ?userId. It answers with the folder.
+  defp route("POST", ["mail", "folders"], user, conn, agent) do
+    {:ok, body, conn} = read_body(conn)
+    %{"name" => name} = req = JSON.decode!(body)
+    id = 900 + length(Agent.get(agent, & &1.eboks.new_folders))
+
+    folder =
+      %{id: id, name: name, type: "folder", folders: []}
+      |> then(
+        &if(req["parentFolderId"],
+          do: Map.put(&1, :parent, %{id: req["parentFolderId"]}),
+          else: &1
+        )
+      )
+
+    Agent.update(agent, fn state ->
+      put_in(state.eboks.new_folders, state.eboks.new_folders ++ [{user, folder}])
+    end)
+
+    Req.Test.json(conn, folder)
+  end
+
+  defp folders("own") do
+    [
       %{id: @own_inbox, name: "Indbakke", type: "inbox", unreadCount: 1, folders: []},
       %{
         id: 20,
@@ -83,14 +114,14 @@ defmodule Ebox.FakeEboksApi do
       },
       %{id: 30, name: "Tom", type: "folder", folders: []},
       %{id: 40, name: "Slettet post", type: "deleteditems", folders: []}
-    ])
+    ]
   end
 
-  defp route("GET", ["mail", "folders"], _share, conn, _) do
-    Req.Test.json(conn, [
+  defp folders(_share) do
+    [
       %{id: 50, name: "Indbakke", type: "inbox", folders: []},
       %{id: 51, name: "Diverse", type: "folder", folders: []}
-    ])
+    ]
   end
 
   defp route("GET", ["mail", "folders", folder, "messages"], user, conn, agent) do
@@ -203,6 +234,7 @@ defmodule Ebox.FakeEboksApi do
 
   defp messages(agent), do: Agent.get(agent, & &1.eboks.messages)
   def writes(agent), do: Agent.get(agent, & &1.eboks.writes)
+  def new_folders(agent), do: Agent.get(agent, & &1.eboks.new_folders)
   def content_reads(agent), do: Agent.get(agent, & &1.eboks.content_reads)
   def get_message(agent, id), do: Enum.find(messages(agent), &(&1.id == id))
 

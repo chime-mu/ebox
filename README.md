@@ -110,7 +110,9 @@ Ebox can also help you deal with what arrives:
   within 14 days. Deadlines more than 30 days past count as expired.
 - One click adds an Apple Reminder (list "Post", due on the respond-by date,
   with a link back to the letter). Filing a letter from the app moves it in the
-  service and locally, and can make a rule so the next ones are routine.
+  service and locally, into a folder that exists or a new one ("New folder…",
+  `Parent/Name` for a subfolder), and can make a rule so the next ones are
+  routine.
 - Opening a letter shows it next to the list with its attachments, read from
   the local archive. After filing, the next letter opens; `j` and `k` move
   through the list. A letter's HTML runs sandboxed and loads nothing from the
@@ -118,8 +120,9 @@ Ebox can also help you deal with what arrives:
 
 Claude is called through Claude Code's command line (`claude -p`, your own
 login, no tools), so the text of the letters it evaluates is sent to Anthropic.
-Its evaluation is stored in the letter's `.json`. Filing never changes read
-state.
+Its evaluation is stored in the letter's `.json`. Filing a letter yourself in
+the app marks it read, since you have read it there; filing by rule leaves read
+state alone.
 
 ## Company mail
 

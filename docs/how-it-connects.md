@@ -135,6 +135,7 @@ Government's OpenAPI document
 | `GET /mailboxes/{m}/messages/{id}` | One message, with its `version` |
 | `GET /mailboxes/{m}/messages/{id}/documents/{d}/files/{f}/content` | A file (letter or attachment) |
 | `PATCH /mailboxes/{m}/messages/{id}` | Change `read`, `folderId` (move), `flag`, `note`; needs `If-Match: <version>` |
+| `POST /mailboxes/{m}/folders/` | Create a folder: `name`, `folderType: "USER_DEFINED"`, optional `parentFolderId`; answers 201 with the folder |
 
 - A message holds documents (the letter, then attachments), each with files.
   Useful fields: `label` (title), `sender.label`, `receivedDateTime`, `read`,
@@ -142,6 +143,8 @@ Government's OpenAPI document
   yourself have no `receivedDateTime`; use `createdDateTime`.
 - **Reading has no side effects.** Listing, fetching and downloading leave
   messages unread and do not set `legallyNotified`.
+- Ebox makes folders with `POST …/folders/` from the published API
+  description, and finds the new folder by listing the folders again.
 - `PATCH` was verified for `read` and `folderId`. Every change increments
   `version` (also sent as the `ETag`). `Ebox.DigitalPost.update/4` fetches
   the current version and sends it as `If-Match`.
@@ -177,7 +180,11 @@ tried against production.
   does not offer it.
 - The app also has `POST mail/folders` (`name`, `parentFolderId`, `userId`),
   `PATCH` and `DELETE mail/folders/{id}`, and
-  `DELETE mail/folders/{f}/messages/{id}`. These were not tried.
+  `DELETE mail/folders/{f}/messages/{id}`. Ebox uses `POST mail/folders` to
+  make a folder when filing into a new one (JSON body with `name` and
+  `parentFolderId`, the share as `?userId`), and then finds the folder in
+  `GET mail/folders` rather than relying on the answer. The others were not
+  tried.
 
 ## 6. The e-Boks website
 

@@ -28,6 +28,7 @@ defmodule Ebox.FakeDigitalPost do
           renewals: 0,
           messages: opts[:messages] || default_messages(),
           writes: 0,
+          folders: [],
           eboks: Ebox.FakeEboksApi.initial(opts)
         }
       end)
@@ -103,6 +104,11 @@ defmodule Ebox.FakeDigitalPost do
       revoked? or get_req_header(conn, "authorization") != [expected] ->
         conn |> put_status(401) |> Req.Test.json(%{error: "Unauthorized", status: 401})
 
+      conn.method == "POST" and
+          match?(["mailboxes", _, "folders"], String.split(path, "/", trim: true)) ->
+        Agent.update(agent, &%{&1 | writes: &1.writes + 1})
+        create_folder(String.split(path, "/", trim: true), conn, agent)
+
       conn.method == "PATCH" ->
         Agent.update(agent, &%{&1 | writes: &1.writes + 1})
         patch(String.split(path, "/", trim: true), conn, agent)
@@ -126,13 +132,34 @@ defmodule Ebox.FakeDigitalPost do
     ])
   end
 
-  defp route(["mailboxes", mailbox, "folders"], conn, _agent) do
+  defp route(["mailboxes", mailbox, "folders"], conn, agent) do
     inbox = if mailbox == @personal, do: @inbox, else: @company_inbox
 
-    page(conn, "folders", [
-      %{id: inbox, folderType: "INBOX", name: "Indbakke", mailboxId: mailbox},
-      %{id: inbox <> "-x", folderType: "USER_DEFINED", name: "Skat/2025", mailboxId: mailbox}
-    ])
+    page(
+      conn,
+      "folders",
+      [
+        %{id: inbox, folderType: "INBOX", name: "Indbakke", mailboxId: mailbox},
+        %{id: inbox <> "-x", folderType: "USER_DEFINED", name: "Skat/2025", mailboxId: mailbox}
+      ] ++ Enum.filter(get(agent, :folders), &(&1.mailboxId == mailbox))
+    )
+  end
+
+  # POST a folder, as in the published API: 201 with the folder.
+  defp create_folder(["mailboxes", mailbox, "folders"], conn, agent) do
+    {:ok, body, conn} = read_body(conn)
+    %{"name" => name, "folderType" => "USER_DEFINED"} = req = JSON.decode!(body)
+
+    folder = %{
+      id: "new-#{length(get(agent, :folders))}",
+      folderType: "USER_DEFINED",
+      name: name,
+      mailboxId: mailbox,
+      parentFolderId: req["parentFolderId"]
+    }
+
+    Agent.update(agent, &%{&1 | folders: &1.folders ++ [folder]})
+    conn |> put_status(201) |> Req.Test.json(folder)
   end
 
   defp route(["mailboxes", mailbox, "messages"], conn, agent) do

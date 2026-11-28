@@ -47,7 +47,13 @@ defmodule Ebox.Web.Host do
     end
 
     :ok = :pg.join(@scope, @group, self())
-    {:ok, %{archive: Keyword.fetch!(opts, :archive), url: Keyword.fetch!(opts, :url)}}
+
+    {:ok,
+     %{
+       archive: Keyword.fetch!(opts, :archive),
+       url: Keyword.fetch!(opts, :url),
+       home: opts[:home]
+     }}
   end
 
   @impl true
@@ -65,15 +71,16 @@ defmodule Ebox.Web.Host do
   def handle_call({:mu, _version, _request}, _from, state),
     do: {:reply, {:error, :unsupported}, state}
 
-  defp answer(:describe, _),
-    do:
-      {:ok,
-       %{
-         "name" => "ebox",
-         "title" => "Ebox (e-Boks og Digital Post)",
-         "kinds" => ["message"],
-         "actions" => []
-       }}
+  defp answer(:describe, s) do
+    describe = %{
+      "name" => "ebox",
+      "title" => "Ebox (e-Boks og Digital Post)",
+      "kinds" => ["message"],
+      "actions" => []
+    }
+
+    {:ok, if(s.home, do: Map.put(describe, "home", s.home), else: describe)}
+  end
 
   defp answer({:render, ref, view}, s) when view in ["chip", "card"] do
     case find(s.archive, ref) do

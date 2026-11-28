@@ -29,7 +29,7 @@ defmodule Ebox.Web do
     :persistent_term.put(__MODULE__, %{archive: archive, port: port, secret: secret})
     {:ok, _} = Jobs.start_link()
     {:ok, _} = Ebox.Web.Conns.start_link()
-    {:ok, _} = Ebox.Web.Host.start_link(archive: archive, url: &letter_url/1)
+    {:ok, _} = Ebox.Web.Host.start_link(archive: archive, url: &letter_url/1, home: url())
     Bandit.start_link(plug: __MODULE__, ip: {127, 0, 0, 1}, port: port)
   end
 
@@ -151,10 +151,14 @@ defmodule Ebox.Web do
 
   post "/letter/:key/file" do
     with_letter(conn, key, fn letter ->
-      path = String.split(conn.body_params["folder"] || "", "/", trim: true)
+      new? = conn.body_params["folder"] == "__new__"
+      chosen = if new?, do: conn.body_params["new_folder"], else: conn.body_params["folder"]
+      names = String.split(chosen || "", "/", trim: true)
 
       with {:ok, conns} <- Ebox.Web.Conns.get(),
-           {:ok, _} <- Filing.file(conns, letter, path, "user") do
+           {:ok, path} <-
+             if(new?, do: Filing.ensure_folder(conns, letter, names), else: {:ok, names}),
+           {:ok, _} <- Filing.file(conns, letter, path, "user", read: true) do
         rule =
           case conn.body_params["rule"] do
             "subject" -> Rules.add(archive(), letter, path)

@@ -176,6 +176,15 @@ defmodule Ebox.DigitalPost do
     end)
   end
 
+  @doc """
+  Creates a folder named `name` under the folder `parent_id` (nil: at the
+  top) and returns it as `folders/2` lists it.
+  """
+  @spec create_folder(dp, String.t(), String.t(), String.t() | nil) ::
+          {:ok, folder()} | {:error, Error.t()}
+  def create_folder(dp, mailbox_id, name, parent_id \\ nil),
+    do: GenServer.call(dp, {:create_folder, mailbox_id, name, parent_id}, @timeout)
+
   @doc "Downloads one file of a message."
   @spec content(dp, Message.t(), Message.File.t()) :: {:ok, binary()} | {:error, Error.t()}
   def content(dp, %Message{} = message, %Message.File{} = file),
@@ -300,6 +309,26 @@ defmodule Ebox.DigitalPost do
     else
       {:ok, other} -> {:error, unexpected(:folders, other)}
       error -> error
+    end
+  end
+
+  defp run({:create_folder, mailbox_id, name, parent_id}, state) do
+    body =
+      %{"name" => name, "folderType" => "USER_DEFINED"}
+      |> then(&if(parent_id, do: Map.put(&1, "parentFolderId", parent_id), else: &1))
+
+    options = [method: :post, json: body, retry: false]
+
+    with {:ok, _} <-
+           request(:create_folder, "/mailboxes/#{mailbox_id}/folders/", [], state, options),
+         {:ok, folders} <- run({:folders, mailbox_id}, state) do
+      case Enum.find(folders, &(&1.name == name and &1.parent_id == parent_id)) do
+        nil ->
+          {:error, Error.new(:create_folder, "Digital Post does not list the new folder #{name}")}
+
+        folder ->
+          {:ok, folder}
+      end
     end
   end
 

@@ -170,6 +170,14 @@ defmodule Ebox.Web.Js do
         }
       });
 
+      // "New folder…": straight to its name.
+      pane.addEventListener('change', e => {
+        if (e.target.name === 'folder' && e.target.value === '__new__') {
+          const input = e.target.form.querySelector('input[name="new_folder"]');
+          if (input) input.focus();
+        }
+      });
+
       addEventListener('popstate', () => {
         const m = location.pathname.match(/^\/letter\/([^/]+)$/);
         if (m) open(m[1], {push: false, f: Number(new URLSearchParams(location.search).get('f') || 0)});

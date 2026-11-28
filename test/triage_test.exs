@@ -153,6 +153,88 @@ defmodule Ebox.TriageTest do
     assert filed.folder_id == FakeDigitalPost.inbox() <> "-x"
   end
 
+  test "a new folder is made in the service and locally, reusing what exists", %{
+    fake: fake,
+    archive: archive,
+    conns: conns
+  } do
+    n1 = letter(archive, "N1")
+
+    # "Bank" exists (id 20): only "Lån" is made, under it.
+    assert {:ok, ["Bank", "Lån"]} = Filing.ensure_folder(conns, n1, [" Bank ", "Lån", ""])
+    assert [{"own", %{id: 900, name: "Lån", parent: %{id: 20}}}] = FakeEboksApi.new_folders(fake)
+    assert File.dir?(Path.join([Path.dirname(Path.dirname(n1.json_path)), "Bank", "Lån"]))
+
+    # Asking again makes nothing new, whatever the case.
+    assert {:ok, ["Bank", "Lån"]} = Filing.ensure_folder(conns, n1, ["bank", "lån"])
+    assert length(FakeEboksApi.new_folders(fake)) == 1
+
+    assert {:ok, filed} = Filing.file(conns, n1, ["Bank", "Lån"], "user")
+    assert {"own", "N1", %{"folderId" => 900}} in FakeEboksApi.writes(fake)
+    assert filed.json_path =~ "/Post fra virksomheder/Bank/Lån/"
+
+    # Digital Post, at the top of the mailbox.
+    m4 = letter(archive, "msg-4")
+    assert {:ok, ["Pension"]} = Filing.ensure_folder(conns, m4, ["Pension"])
+
+    assert [%{name: "Pension", parentFolderId: nil, mailboxId: mailbox}] =
+             FakeDigitalPost.get(fake, :folders)
+
+    assert mailbox == m4.mailbox_id
+
+    assert {:ok, %{folder: ["Pension"], read: true}} =
+             Filing.file(conns, m4, ["Pension"], "user", read: true)
+
+    assert %{read: true, folderId: "new-0"} =
+             Enum.find(FakeDigitalPost.get(fake, :messages), &(&1.id == "msg-4"))
+
+    assert {:error, %Ebox.Error{}} = Filing.ensure_folder(conns, m4, [" ", ""])
+    assert {:error, %Ebox.Error{}} = Filing.ensure_folder(conns, m4, [".."])
+  end
+
+  test "the letter page offers a new folder, with Claude's suggestion filled in", %{
+    fake: fake,
+    archive: archive
+  } do
+    :persistent_term.put(Ebox.Web, %{archive: archive, port: 4100, secret: "s3cret"})
+    {:ok, _} = start_supervised(%{id: :jobs, start: {Ebox.Web.Jobs, :start_link, []}})
+    {:ok, _} = start_supervised(%{id: :conns, start: {Ebox.Web.Conns, :start_link, []}})
+
+    n2 =
+      Letter.update_meta!(letter(archive, "N2"), fn m ->
+        Map.put(m, "evaluation", %{"summary" => "S", "folder" => ["Forsikring", "Bil"]})
+      end)
+
+    body =
+      Plug.Test.conn(:get, "http://127.0.0.1/letter/#{n2.key}?pane=1")
+      |> Ebox.Web.call([])
+      |> Map.fetch!(:resp_body)
+
+    assert body =~ ~s(<option value="__new__" selected>New folder…</option>)
+    assert body =~ ~s(name="new_folder" value="Forsikring/Bil")
+
+    conn =
+      Plug.Test.conn(
+        :post,
+        "http://127.0.0.1/letter/#{n2.key}/file",
+        "t=s3cret&folder=__new__&new_folder=Forsikring%2FBil"
+      )
+      |> form()
+      |> Plug.Conn.put_req_header("accept", "application/json")
+      |> Ebox.Web.call([])
+
+    assert %{"ok" => true, "gone" => true, "msg" => msg} = JSON.decode!(conn.resp_body)
+    assert msg =~ "Forsikring/Bil"
+
+    assert [{"own", %{name: "Forsikring"}}, {"own", %{name: "Bil", parent: %{id: 900}}}] =
+             FakeEboksApi.new_folders(fake)
+
+    assert %{folder: ["Forsikring", "Bil"], read: true} = letter(archive, "N2")
+
+    # Filed by the owner in the app: read, in the same change as the move.
+    assert {"own", "N2", %{"folderId" => 901, "unread" => false}} in FakeEboksApi.writes(fake)
+  end
+
   test "unknown folder is refused before anything is changed", %{archive: archive, conns: conns} do
     assert {:error, %Ebox.Error{message: "no folder Nope in this mailbox"}} =
              Filing.file(conns, letter(archive, "N2"), ["Nope"], "user")
@@ -302,48 +384,50 @@ defmodule Ebox.TriageTest do
     assert get.("/letter/nope").status == 404
   end
 
-  test "attention: near deadlines, new important letters, and always 5 old ones", %{
+  test "attention: the last 60 days until filed, near deadlines, and 5 to clean up", %{
     archive: archive
   } do
     alias Ebox.Attention
-    today = ~D[2026-11-22]
+    today = ~D[2026-11-25]
 
-    important =
-      &Letter.update_meta!(&1, fn m -> Map.put(m, "evaluation", %{"important" => true}) end)
+    set = fn id, received, eval ->
+      Letter.update_meta!(letter(archive, id), fn m ->
+        m |> put_in(["message", "received"], received) |> Map.put("evaluation", eval)
+      end)
+    end
 
-    for id <- ["N1", "N2"], do: important.(letter(archive, id))
-    why = fn list -> for {l, why, _} <- list, do: {l.id, why} end
+    why = fn day -> for {l, why, _} <- Attention.list(archive, day), do: {l.id, why} end
 
-    # The first time, the cut-off is set to today: all of it is clean-up.
-    assert [
-             {"msg-4", "Svarfrist var 20/11"},
-             {_, "Oprydning, 2 tilbage"},
-             {_, "Oprydning, 2 tilbage"}
-           ] =
-             why.(Attention.list(archive, today))
+    # A recent letter stays, also with a deadline long past or nothing to do.
+    set.("N1", "2026-11-01T10:00:00", nil)
+    set.("N2", "2026-10-01T10:00:00", %{"important" => true, "respondBy" => "2026-10-02"})
+    list = why.(today)
+    assert {"N1", "Nyt brev"} in list
+    assert {"N2", "Svarfrist var 2/10"} in list
+    assert {"msg-4", "Svarfrist var 20/11"} in list
 
-    assert %{"since" => "2026-11-22", "cleanup" => 5} =
-             archive |> Attention.path() |> File.read!() |> JSON.decode!()
+    # At 61 days an important letter goes to the clean-up.
+    assert {"N2", "Oprydning, 1 tilbage"} in why.(~D[2026-12-01])
 
-    # Always the same number: dealing with one brings in the next.
-    File.write!(Attention.path(archive), JSON.encode!(%{"since" => "2026-11-22", "cleanup" => 1}))
-    assert [{"msg-4", _}, {first, "Oprydning, 2 tilbage"}] = why.(Attention.list(archive, today))
-    Letter.update_meta!(letter(archive, first), &Map.delete(&1, "evaluation"))
-    assert [{"msg-4", _}, {other, "Oprydning, 1 tilbage"}] = why.(Attention.list(archive, today))
-    assert other != first
+    # Clean-up: always the same number, newest first.
+    set.("N1", "2025-01-01T10:00:00", %{"important" => true})
 
-    # Letters from after the cut-off are new, not clean-up.
-    File.write!(Attention.path(archive), JSON.encode!(%{"since" => "1970-01-01"}))
-    assert {other, "Vigtigt brev"} in why.(Attention.list(archive, today))
+    assert [{"msg-4", _}, {"N2", "Oprydning, 2 tilbage"}, {"N1", "Oprydning, 2 tilbage"}] =
+             why.(~D[2026-12-01])
+
+    File.mkdir_p!(Path.dirname(Attention.path(archive)))
+    File.write!(Attention.path(archive), JSON.encode!(%{"cleanup" => 1}))
+    assert [{"msg-4", _}, {"N2", "Oprydning, 2 tilbage"}] = why.(~D[2026-12-01])
   end
 
   test "a host finds Ebox in :pg and gets its letters by ref", %{archive: archive} do
     url = fn key -> "http://127.0.0.1:4100/letter/#{key}" end
-    pid = start_supervised!({Ebox.Web.Host, archive: archive, url: url})
+    home = "http://127.0.0.1:4100/"
+    pid = start_supervised!({Ebox.Web.Host, archive: archive, url: url, home: home})
     assert pid in :pg.get_members(:mu, {:mu_system, "ebox"})
     call = &GenServer.call(pid, {:mu, 1, &1})
 
-    assert {:ok, %{"kinds" => ["message"], "actions" => []}} = call.(:describe)
+    assert {:ok, %{"kinds" => ["message"], "actions" => [], "home" => ^home}} = call.(:describe)
     assert {:error, :unsupported} = GenServer.call(pid, {:mu, 2, :describe})
 
     # A subject that is markup stays text.
@@ -376,7 +460,6 @@ defmodule Ebox.TriageTest do
 
     assert {:ok, items} = call.(:attention)
     assert %{"why" => "Svarfrist " <> _, "due" => due} = Enum.find(items, &(&1["ref"] == ref))
-    assert length(items) <= 7
     assert due == Date.to_iso8601(Date.add(Date.utc_today(), 5))
     refute Enum.any?(items, &(&1["ref"] =~ "/S1"))
 

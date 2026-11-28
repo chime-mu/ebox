@@ -313,6 +313,10 @@ defmodule Ebox.Web.Html do
           """
           <label for="folder-#{l.key}">File in</label>
           <select id="folder-#{l.key}" name="folder" required>#{folder_options(ctx.folders, ctx.suggested)}</select>
+          <span class="newfolder">
+            <label for="new-#{l.key}">New folder</label>
+            <input id="new-#{l.key}" name="new_folder" value="#{new_folder_value(ctx)}" placeholder="Name, or Parent/Name" autocomplete="off">
+          </span>
           <select name="rule" aria-label="Which letters to file there">
             <option value="">only this letter</option>
             <option value="subject"#{if selected_rule, do: " selected", else: ""}>this and future ones like it</option>
@@ -349,7 +353,7 @@ defmodule Ebox.Web.Html do
           if s in ctx.folders,
             do: nil,
             else:
-              "Claude suggests a new folder, #{e(Enum.join(s, "/"))}. Create it in the app, run mix ebox.archive, then file."
+              "Claude suggests a new folder, #{e(Enum.join(s, "/"))}. Filing makes it, in the service too."
 
         _ ->
           nil
@@ -359,19 +363,28 @@ defmodule Ebox.Web.Html do
     |> Enum.map_join("", &~s(<p class="hint">#{&1}</p>))
   end
 
+  # Claude's suggestion preselects its folder, or "New folder…" with its name
+  # filled in when the folder does not exist yet.
   defp folder_options(folders, suggested) do
     selected = if suggested in folders, do: suggested, else: nil
+    new? = match?([_ | _], suggested) and is_nil(selected)
 
-    [
-      ~s(<option value="" disabled#{if selected, do: "", else: " selected"}>Choose a folder</option>)
-      | for f <- folders do
-          path = Enum.join(f, "/")
+    ([
+       ~s(<option value="" disabled#{if selected || new?, do: "", else: " selected"}>Choose a folder</option>)
+       | for f <- folders do
+           path = Enum.join(f, "/")
 
-          ~s(<option value="#{e(path)}"#{if f == selected, do: " selected", else: ""}>#{e(path)}</option>)
-        end
-    ]
+           ~s(<option value="#{e(path)}"#{if f == selected, do: " selected", else: ""}>#{e(path)}</option>)
+         end
+     ] ++ [~s(<option value="__new__"#{if new?, do: " selected", else: ""}>New folder…</option>)])
     |> Enum.join()
   end
+
+  defp new_folder_value(%{suggested: [_ | _] = s, folders: folders}) do
+    if s in folders, do: "", else: e(Enum.join(s, "/"))
+  end
+
+  defp new_folder_value(_), do: ""
 
   defp sheetbar(l, n) do
     tabs =
@@ -626,11 +639,13 @@ defmodule Ebox.Web.Html do
     .actions{display:grid;gap:12px}
     .file{display:grid;gap:8px}
     .file label{font-size:13px;font-weight:600}
+    .newfolder{display:none;gap:4px}
+    .file:has(option[value="__new__"]:checked) .newfolder{display:grid}
     .minor{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
     .minor form{display:flex;gap:10px;align-items:center;margin:0}
     .hint{margin:0;font-size:13px;color:var(--mute)}
     .done{color:var(--ok);font-size:13px}
-    select{font:inherit;font-size:14px;width:100%;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+    select,.newfolder input{box-sizing:border-box;font:inherit;font-size:14px;width:100%;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
     button,.button{display:inline-block;font:inherit;font-size:14px;font-weight:500;padding:7px 14px;border-radius:7px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;text-decoration:none}
     button:hover,.button:hover{border-color:var(--mute)}
     .primary{background:var(--ink);border-color:var(--ink);color:var(--panel)}

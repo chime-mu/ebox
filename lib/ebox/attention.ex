@@ -3,73 +3,76 @@ defmodule Ebox.Attention do
   What needs the owner today, for a host (see `Ebox.Web.Host`). Ebox's
   own inbox page shows everything; this is the short list.
 
-  - **Deadlines:** letters in an inbox whose respond-by date is near or just
-    past (`Ebox.Evaluate.urgent?/2`).
-  - **New important letters:** important ones received on or after the
-    cut-off date.
-  - **Clean-up:** the important letters from before the cut-off, always a
-    few at a time (5 by default), the newest first, as those are the
-    likeliest to still matter. Filing one brings in the next.
+  - **Recent letters:** every letter received in the last 60 days that is
+    still in an inbox (and not routine). It stays until it is filed, also
+    when its deadline has long passed.
+  - **Deadlines:** older letters whose respond-by date is near or just past
+    (`Ebox.Evaluate.urgent?/2`).
+  - **Clean-up:** the important letters older than that, always a few at a
+    time (5 by default), the newest first, as those are the likeliest to
+    still matter. Filing one brings in the next.
 
-  The cut-off date is set the first time the list is made, so mail that was
-  already there counts as clean-up. Both live in `ARCHIVE/.ebox/attention.json`:
+  Nothing moves off the list because time passes, except that a letter
+  turning 61 days old goes to the clean-up, as all older ones did.
 
-      {"since": "2026-11-22", "cleanup": 5}
+  The number of clean-up letters lives in `ARCHIVE/.ebox/attention.json`:
+
+      {"cleanup": 5}
   """
 
   alias Ebox.{Evaluate, Letter, Triage}
 
+  @recent_days 60
   @cleanup 5
 
   def path(archive), do: Path.join([archive, ".ebox", "attention.json"])
 
   @doc """
-  `[{letter, why, due}]`, deadlines first, then new important letters, then
-  the clean-up.
+  `[{letter, why, due}]`: recent letters and near deadlines in the inbox
+  page's order (most pressing first), then the clean-up.
   """
   def list(archive, today \\ Date.utc_today()) do
-    state = load(archive, today)
-    since = Date.from_iso8601!(state["since"])
+    cleanup = load(archive)["cleanup"] || @cleanup
     judge = Triage.overview(archive, today).judge
 
-    {deadlines, rest} = Enum.split_with(judge, &Evaluate.urgent?(&1, today))
-    important = Enum.filter(rest, &Evaluate.important?/1)
-    {new, backlog} = Enum.split_with(important, &(received(&1) |> Date.compare(since) != :lt))
-    backlog = Enum.sort_by(backlog, &Date.to_gregorian_days(received(&1)), :desc)
+    {now, older} =
+      Enum.split_with(judge, &(recent?(&1, today) or Evaluate.urgent?(&1, today)))
 
-    save(archive, state)
-    picked = Enum.take(backlog, state["cleanup"] || @cleanup)
+    backlog =
+      older
+      |> Enum.filter(&Evaluate.important?/1)
+      |> Enum.sort_by(&Date.to_gregorian_days(&1.received_at || ~D[1970-01-01]), :desc)
+
     left = length(backlog)
 
-    for(l <- deadlines, do: {l, deadline_why(l, today), Evaluate.respond_by(l)}) ++
-      for(l <- new, do: {l, "Vigtigt brev", nil}) ++
-      for(l <- picked, do: {l, "Oprydning, #{left} tilbage", nil})
+    for(l <- now, do: {l, why(l, today), Evaluate.respond_by(l)}) ++
+      for l <- Enum.take(backlog, cleanup), do: {l, "Oprydning, #{left} tilbage", nil}
   end
 
-  defp deadline_why(l, today) do
-    due = Evaluate.respond_by(l)
+  defp recent?(%Letter{received_at: nil}, _), do: false
+  defp recent?(%Letter{received_at: d}, today), do: Date.diff(today, d) <= @recent_days
 
-    if Date.compare(due, today) == :lt,
-      do: "Svarfrist var #{due.day}/#{due.month}",
-      else: "Svarfrist #{due.day}/#{due.month}"
-  end
+  defp why(l, today) do
+    cond do
+      due = Evaluate.respond_by(l) ->
+        if Date.compare(due, today) == :lt,
+          do: "Svarfrist var #{due.day}/#{due.month}",
+          else: "Svarfrist #{due.day}/#{due.month}"
 
-  defp received(%Letter{received_at: nil}), do: ~D[1970-01-01]
-  defp received(%Letter{received_at: d}), do: d
+      Evaluate.important?(l) ->
+        "Vigtigt brev"
 
-  defp load(archive, today) do
-    with {:ok, text} <- File.read(path(archive)),
-         {:ok, %{"since" => _} = state} <- JSON.decode(text) do
-      state
-    else
-      _ -> %{"since" => Date.to_iso8601(today), "cleanup" => @cleanup}
+      true ->
+        "Nyt brev"
     end
   end
 
-  defp save(archive, state) do
-    path = path(archive)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path <> ".part", JSON.encode!(state))
-    File.rename!(path <> ".part", path)
+  defp load(archive) do
+    with {:ok, text} <- File.read(path(archive)),
+         {:ok, %{} = state} <- JSON.decode(text) do
+      state
+    else
+      _ -> %{}
+    end
   end
 end
