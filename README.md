@@ -120,7 +120,7 @@ Ebox can also help you deal with what arrives:
 
 Claude is called through Claude Code's command line (`claude -p`, your own
 login, no tools), so the text of the letters it evaluates is sent to Anthropic.
-Its evaluation is stored in the letter's `.json`. Filing a letter yourself in
+Its evaluation, written in Danish, is stored in the letter's `.json`. Filing a letter yourself in
 the app marks it read, since you have read it there; filing by rule leaves read
 state alone.
 

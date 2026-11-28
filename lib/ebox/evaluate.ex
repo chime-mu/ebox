@@ -148,8 +148,9 @@ defmodule Ebox.Evaluate do
 
     ----- END OF LETTER -----
 
-    Answer with one JSON object and nothing else:
-    {"summary": "two or three sentences in English: what this letter is about, with the key facts (amounts, dates)",
+    Write every text value in Danish. Answer with one JSON object and nothing
+    else:
+    {"summary": "two or three sentences: what this letter is about, with the key facts (amounts, dates)",
      "important": true or false,
      "importance": "one sentence: why it is or is not important",
      "respondBy": "YYYY-MM-DD or null: the latest date the recipient must act (pay, reply, object, sign up, attend), if the letter sets or implies one",

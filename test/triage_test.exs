@@ -420,25 +420,38 @@ defmodule Ebox.TriageTest do
     assert [{"msg-4", _}, {"N2", "Oprydning, 2 tilbage"}] = why.(~D[2026-12-01])
   end
 
-  test "a host finds Ebox in :pg and gets its letters by ref", %{archive: archive} do
+  test "a host finds Ebox in :pg, draws its letters and their documents, and files them", %{
+    archive: archive,
+    conns: conns,
+    fake: fake
+  } do
     url = fn key -> "http://127.0.0.1:4100/letter/#{key}" end
     home = "http://127.0.0.1:4100/"
-    pid = start_supervised!({Ebox.Web.Host, archive: archive, url: url, home: home})
-    assert pid in :pg.get_members(:mu, {:mu_system, "ebox"})
-    call = &GenServer.call(pid, {:mu, 1, &1})
 
-    assert {:ok, %{"kinds" => ["message"], "actions" => [], "home" => ^home}} = call.(:describe)
-    assert {:error, :unsupported} = GenServer.call(pid, {:mu, 2, :describe})
+    pid =
+      start_supervised!(
+        {Ebox.Web.Host, archive: archive, url: url, home: home, conns: fn -> {:ok, conns} end}
+      )
+
+    assert pid in :pg.get_members(:mu, {:mu_system, "ebox"})
+    call = &GenServer.call(pid, {:mu, 2, &1})
+
+    assert {:ok, %{"kinds" => ["message"], "messages" => [], "home" => ^home} = d} =
+             call.(:describe)
+
+    assert d["views"] == ["chip", "card", "page"]
+    assert %{"page" => 1, "documents" => 1, "observable" => 1} = d["protocols"]
+    assert {:error, :unsupported} = GenServer.call(pid, {:mu, 1, :describe})
 
     # A subject that is markup stays text.
-    n2 = letter(archive, "N2")
-
     n2 =
-      Letter.update_meta!(n2, fn meta ->
+      Letter.update_meta!(letter(archive, "N2"), fn meta ->
         meta
         |> put_in(["message", "subject"], "Brev <script>x</script> & svar")
         |> Map.put("evaluation", %{
           "important" => true,
+          "summary" => "Om <b>noget</b>",
+          "folder" => ["Forsikring", "Bil"],
           "respondBy" => Date.to_iso8601(Date.add(Date.utc_today(), 5))
         })
       end)
@@ -446,38 +459,74 @@ defmodule Ebox.TriageTest do
     ref = Ebox.Web.Host.ref(n2)
     assert ref == "ebox:message:e-boks/own/N2"
 
-    {:ok, chip} = call.({:render, ref, "chip"})
-    {:ok, card} = call.({:render, ref, "card"})
+    {:ok, chip} = call.({:render, ref, "chip", %{}})
+    {:ok, card} = call.({:render, ref, "card", %{}})
+    {:ok, page} = call.({:render, ref, "page", %{}})
 
-    for html <- [chip, card] do
+    for html <- [chip, card, page] do
       assert html =~ "Brev &lt;script&gt;x&lt;/script&gt; &amp; svar"
-      refute html =~ ~r/<script|style=|\son\w+=/
+      refute html =~ ~r/<script|<style|<iframe|style=|\son\w+=|\saction=/
     end
 
     assert card =~ "mu-status--bad"
+    assert page =~ "Om &lt;b&gt;noget&lt;/b&gt;"
+    assert page =~ ~s(<div data-mu-doc="0"></div>)
+    assert page =~ ~s(<form class="mu-form" data-mu-send="arkiver">)
+    assert page =~ ~s(<option value="__new__" selected>)
+    assert page =~ ~s(name="new_folder" value="Forsikring/Bil")
+    assert {:ok, ^page} = call.({:render, ref, "page", %{"fil" => "99"}})
+    assert {:error, :unknown_view} = call.({:render, ref, "nope", %{}})
+
+    # The document, as Ebox's own app serves it.
+    assert {:ok, %{"type" => type, "name" => _, "data" => data}} = call.({:fetch, ref, 0})
+    assert is_binary(type) and byte_size(data) > 0
+    assert data == File.read!(hd(Letter.file_paths(n2)))
+    assert {:error, :unknown_document} = call.({:fetch, ref, 99})
 
     # Filed elsewhere right after: still found, at once.
     moved_dir = Path.join(Path.dirname(Path.dirname(n2.json_path)), "Bank")
     moved = Path.join(moved_dir, Path.basename(n2.json_path))
     File.rename!(n2.json_path, moved)
-    assert {:ok, ^card} = call.({:render, ref, "card"})
+    assert {:ok, ^card} = call.({:render, ref, "card", %{}})
     File.rename!(moved, n2.json_path)
     assert {:ok, "http://127.0.0.1:4100/letter/" <> key} = call.({:locate, ref})
     assert key == n2.key
 
-    assert {:ok, items} = call.(:attention)
-    assert %{"why" => "Svarfrist " <> _, "due" => due} = Enum.find(items, &(&1["ref"] == ref))
+    assert {:ok, items} = call.({:query, "attention", %{}})
+    item = Enum.find(items, &(&1["ref"] == ref))
+    assert %{"why" => "Svarfrist " <> _, "due" => due, "status" => "bad"} = item
+    assert item["title"] == n2.title and item["date"] == Date.to_iso8601(n2.received_at)
     assert due == Date.to_iso8601(Date.add(Date.utc_today(), 5))
     refute Enum.any?(items, &(&1["ref"] =~ "/S1"))
 
-    assert {:ok, [^ref]} = call.({:search, "SVAR banken"})
-    assert {:ok, all} = call.({:search, ""})
-    assert ref in all
+    assert {:ok, [%{"ref" => ^ref}]} = call.({:query, "search", %{"q" => "SVAR banken"}})
+    assert {:ok, all} = call.({:query, "search", %{"q" => ""}})
+    assert ref in Enum.map(all, & &1["ref"])
+    assert {:error, :unknown_query} = call.({:query, "nope", %{}})
 
     for bad <- ["ebox:message:skal-check-findes-ikke", "ebox:message:e-boks/own/nope", "x"] do
-      assert {:error, :unknown_ref} = call.({:render, bad, "card"})
+      assert {:error, :unknown_ref} = call.({:render, bad, "card", %{}})
+      assert {:error, :unknown_ref} = call.({:fetch, bad, 0})
       assert {:error, :unknown_ref} = call.({:locate, bad})
     end
+
+    # Filing from the page: without a folder the page comes back with the
+    # error; with one the letter is filed, read, and the hosts are told.
+    :ok = :pg.join(:mu, :mu_hosts, self())
+
+    assert {:ok, {:draw, again}} = call.({:send, ref, "arkiver", %{"folder" => ""}})
+    assert again =~ ~s(class="mu-error")
+    refute again =~ ~r/<script|<iframe/
+
+    args = %{"folder" => "__new__", "new_folder" => "Forsikring/Bil", "rule" => ""}
+    assert {:ok, {:done, %{}}} = call.({:send, ref, "arkiver", args})
+    assert_receive {:mu, 2, {:changed, ^ref}}
+    assert %{folder: ["Forsikring", "Bil"], read: true} = letter(archive, "N2")
+    assert {"own", "N2", %{"folderId" => 901, "unread" => false}} in FakeEboksApi.writes(fake)
+
+    {:ok, filed} = call.({:render, ref, "page", %{}})
+    refute filed =~ "data-mu-send=\"arkiver\""
+    assert {:error, _} = call.({:send, ref, "nope", %{}})
   end
 
   defp form(conn),

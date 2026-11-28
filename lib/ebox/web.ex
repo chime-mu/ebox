@@ -12,7 +12,7 @@ defmodule Ebox.Web do
 
   use Plug.Router
 
-  alias Ebox.{Evaluate, Filing, Letter, Reminders, Rules, Triage}
+  alias Ebox.{Actions, Letter, Reminders, Rules, Triage}
   alias Ebox.Web.{Html, Jobs}
 
   plug(Plug.Parsers, parsers: [:urlencoded])
@@ -151,30 +151,23 @@ defmodule Ebox.Web do
 
   post "/letter/:key/file" do
     with_letter(conn, key, fn letter ->
-      new? = conn.body_params["folder"] == "__new__"
-      chosen = if new?, do: conn.body_params["new_folder"], else: conn.body_params["folder"]
-      names = String.split(chosen || "", "/", trim: true)
+      case Actions.file(archive(), letter, conn.body_params) do
+        {:ok, path, rule?} ->
+          "Filed \"#{letter.title}\" in #{Enum.join(path, "/")}" <>
+            if(rule?, do: ", and made a rule for letters like it", else: "")
 
-      with {:ok, conns} <- Ebox.Web.Conns.get(),
-           {:ok, path} <-
-             if(new?, do: Filing.ensure_folder(conns, letter, names), else: {:ok, names}),
-           {:ok, _} <- Filing.file(conns, letter, path, "user", read: true) do
-        rule =
-          case conn.body_params["rule"] do
-            "subject" -> Rules.add(archive(), letter, path)
-            "sender" -> Rules.add(archive(), letter, path, any_subject: true)
-            _ -> nil
-          end
+        {:error, :no_folder} ->
+          {:error, "Choose a folder"}
 
-        "Filed \"#{letter.title}\" in #{Enum.join(path, "/")}" <>
-          if(rule, do: ", and made a rule for letters like it", else: "")
+        error ->
+          error
       end
     end)
   end
 
   post "/letter/:key/reminder" do
     with_letter(conn, key, fn letter ->
-      with {:ok, _} <- Reminders.add(letter, url(letter.key)) do
+      with {:ok, _} <- Actions.remind(letter, url(letter.key)) do
         "Reminder added to \"#{Reminders.list_name()}\": #{letter.title}"
       end
     end)
@@ -182,7 +175,7 @@ defmodule Ebox.Web do
 
   post "/letter/:key/evaluate" do
     with_letter(conn, key, fn letter ->
-      with {:ok, _} <- Evaluate.evaluate(letter, Triage.local_folders(letter)) do
+      with {:ok, _} <- Actions.evaluate(letter) do
         "Evaluated again: #{letter.title}"
       end
     end)
@@ -191,7 +184,7 @@ defmodule Ebox.Web do
   post "/routine/file" do
     case Ebox.Web.Conns.get() do
       {:ok, conns} ->
-        results = Triage.file_routine(archive(), conns)
+        results = Actions.file_routine(archive(), conns)
         failed = for {l, {:error, e}} <- results, do: "#{l.title}: #{Exception.message(e)}"
 
         back(
@@ -242,6 +235,7 @@ defmodule Ebox.Web do
           case fun.(letter) do
             msg when is_binary(msg) -> {true, msg}
             {:error, %{__exception__: true} = e} -> {false, Exception.message(e)}
+            {:error, text} when is_binary(text) -> {false, text}
             {:error, other} -> {false, inspect(other)}
           end
 

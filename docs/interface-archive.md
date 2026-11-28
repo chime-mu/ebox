@@ -69,6 +69,9 @@ companies. `<source>` is part of it because e-Boks and Digital Post give out
 ids independently. Split it on the first two `/` after `ebox:message:`;
 `message.id` may in principle contain `/`.
 
-When Ebox runs under a host (`lib/ebox/web/host.ex`), it renders, locates
-and searches letters by this ref. What its `attention` lists is decided in
-one place, `Ebox.Attention` (`lib/ebox/attention.ex`).
+When Ebox runs under a host (`lib/ebox/web/host.ex`, protocol version 2),
+it draws, searches and hands over the files of letters by this ref, and
+lets the owner file a letter, add a reminder or have Claude read it from
+the host's page, through the same code as its own app (`Ebox.Actions`).
+What its `attention` lists is decided in one place, `Ebox.Attention`
+(`lib/ebox/attention.ex`).
