@@ -1,18 +1,22 @@
 defmodule Ebox.Web.Fragment do
   @moduledoc """
   A letter drawn for a host, in its dialect (`~/Workspace/management/ARCHITECTURE.md`,
-  "Tegnedialekten"): only the host's `mu-*` classes, no scripts, styles or
-  frames, and all text escaped, as letters come from outside.
+  "Tegnedialekten"): no scripts, styles or frames, and all text escaped, as
+  letters come from outside.
 
   - `chip`: subject and sender on one line
   - `card`: subject, sender, mailbox and status
-  - `page`: the whole letter, as Ebox's own letter page shows it: facts,
-    deadline, Claude's reading, filing and the other actions, and the
-    letter's files as tabs (`state` `"fil"`) above the document, which the
-    host frames (`data-mu-doc`)
+  - `page`: the whole letter, as Ebox's own letter page shows it: subject,
+    deadline, facts, Claude's reading, filing and the other actions, and
+    the letter's files as tabs (`state` `"fil"`) above the document, which
+    the host frames (`data-mu-doc`)
+
+  Chip and card use the host's own look (`mu-*`). The page has Ebox's
+  look, from its stylesheet (`Ebox.Web.Style`), inside the host's card.
   """
 
   alias Ebox.{Evaluate, Letter}
+  alias Ebox.Web.Html
 
   def chip(l) do
     ~s(<span class="mu-chip"><span class="mu-title">#{e(l.title)}</span> ) <>
@@ -20,11 +24,18 @@ defmodule Ebox.Web.Fragment do
   end
 
   def card(l, today \\ Date.utc_today()) do
+    stamps =
+      l
+      |> stamps(today)
+      |> Enum.map_join(" ", fn {tone, text} ->
+        ~s(<span class="mu-status mu-status--#{tone}">#{e(text)}</span>)
+      end)
+
     """
     <div class="mu-card">
       <div class="mu-title">#{e(l.title)}</div>
       <div class="mu-meta">#{e(l.sender)}, #{e(l.mailbox)}#{if l.received_at, do: ", modtaget " <> long(l.received_at), else: ""}</div>
-      #{statuses(l, today)}
+      #{stamps}
     </div>
     """
   end
@@ -38,20 +49,16 @@ defmodule Ebox.Web.Fragment do
     eval = Letter.evaluation(l) || %{}
     n = file_index(l, state)
 
-    folder = if Letter.in_inbox?(l), do: "Indbakke", else: Enum.join(l.folder, "/")
-    received = if l.received_at, do: ", modtaget #{long(l.received_at)}", else: ""
-
     """
-    <div class="mu-card">
-      <div class="mu-title">#{e(l.title)}</div>
-      <div class="mu-meta">Fra #{e(l.sender)} til #{e(l.mailbox)} i #{system(l)}#{received}, i mappen #{e(folder)}</div>
-      #{statuses(l, today)}
+    <article class="mu-card ebox-letter">
+      <h2 class="ebox-subject">#{e(l.title)}</h2>
       #{deadline(l, eval, today)}
+      #{facts(l, today)}
       #{reading(eval, opts[:reading])}
       #{filing(l, ctx, eval, opts)}
       #{buttons(l, eval, opts[:reading])}
       #{document(l, n)}
-    </div>
+    </article>
     """
   end
 
@@ -72,7 +79,7 @@ defmodule Ebox.Web.Fragment do
     end
   end
 
-  defp statuses(l, today) do
+  defp stamps(l, today) do
     due = Evaluate.respond_by(l)
 
     [
@@ -82,9 +89,6 @@ defmodule Ebox.Web.Fragment do
       Letter.in_inbox?(l) && {"ok", "I indbakken"}
     ]
     |> Enum.filter(& &1)
-    |> Enum.map_join(" ", fn {tone, text} ->
-      ~s(<span class="mu-status mu-status--#{tone}">#{e(text)}</span>)
-    end)
   end
 
   defp deadline(l, eval, today) do
@@ -93,6 +97,8 @@ defmodule Ebox.Web.Fragment do
         ""
 
       due ->
+        {text, cls} = due_text(due, today)
+
         basis =
           cond do
             l.reply_by -> "Svarfristen er sat i Digital Post."
@@ -100,58 +106,95 @@ defmodule Ebox.Web.Fragment do
             true -> nil
           end
 
-        ~s(<p class="mu-label">Svar senest #{long(due)}, #{when_text(due, today)}</p>) <>
-          if(basis, do: ~s(<p class="mu-meta">#{e(basis)}</p>), else: "")
+        ~s(<p class="ebox-deadline ebox-#{cls}"><strong>Svar senest #{long(due)}</strong><span>#{text}</span></p>) <>
+          if(basis, do: ~s(<p class="ebox-basis">#{e(basis)}</p>), else: "")
     end
   end
 
-  defp when_text(due, today) do
-    case Date.diff(due, today) do
-      0 -> "i dag"
-      1 -> "i morgen"
-      -1 -> "i går"
-      d when d > 1 -> "om #{d} dage"
-      d -> "for #{-d} dage siden"
+  # As on Ebox's own page: past, soon (within the urgent days), later, or
+  # expired (past by more than the expired days, no longer pressing).
+  defp due_text(due, today) do
+    days = Date.diff(due, today)
+
+    cond do
+      days < -Evaluate.expired_days() -> {"udløbet for #{-days} dage siden", "expired"}
+      days == -1 -> {"i går", "late"}
+      days < 0 -> {"for #{-days} dage siden", "late"}
+      days == 0 -> {"i dag", "late"}
+      days == 1 -> {"i morgen", "soon"}
+      days <= Evaluate.urgent_days() -> {"om #{days} dage", "soon"}
+      true -> {"om #{days} dage", "later"}
     end
+  end
+
+  defp facts(l, today) do
+    folder = if Letter.in_inbox?(l), do: "Indbakke", else: Enum.join(l.folder, "/")
+
+    stamps =
+      Enum.map_join(stamps(l, today), "", fn {tone, text} ->
+        ~s(<span class="ebox-stamp ebox-stamp-#{tone}">#{e(text)}</span>)
+      end)
+
+    """
+    <dl class="ebox-facts">
+      <dt>Fra</dt><dd>#{e(l.sender)}</dd>
+      <dt>Til</dt><dd>#{e(l.mailbox)}, #{system(l)}</dd>
+      <dt>Modtaget</dt><dd>#{if l.received_at, do: long(l.received_at), else: "ukendt"}</dd>
+      <dt>Mappe</dt><dd>#{e(folder)}</dd>
+      #{if stamps != "", do: ~s(<dt>Status</dt><dd class="ebox-stamps">#{stamps}</dd>), else: ""}
+    </dl>
+    """
   end
 
   defp reading(_eval, true),
-    do: ~s(<p class="mu-label">Claudes læsning</p><p>Claude læser brevet nu.</p>)
+    do:
+      ~s(<section class="ebox-note"><h3>Claudes læsning</h3><p class="ebox-quiet">Claude læser brevet nu.</p></section>)
 
   defp reading(eval, _) when map_size(eval) == 0,
-    do: ~s(<p class="mu-label">Claudes læsning</p><p>Claude har ikke læst brevet endnu.</p>)
+    do:
+      ~s(<section class="ebox-note"><h3>Claudes læsning</h3><p class="ebox-quiet">Claude har ikke læst brevet endnu.</p></section>)
 
   defp reading(eval, _) do
     importance =
       if eval["important"],
-        do: "Vigtigt. #{eval["importance"]}",
-        else: "Ikke vigtigt. #{eval["importance"]}"
+        do: ~s(<p class="ebox-imp"><strong>Vigtigt.</strong> #{e(eval["importance"])}</p>),
+        else: ~s(<p class="ebox-notimp"><strong>Ikke vigtigt.</strong> #{e(eval["importance"])}</p>)
 
     todo =
-      if eval["action"] in [nil, ""], do: "Intet at gøre.", else: "At gøre: #{eval["action"]}"
+      if eval["action"] in [nil, ""],
+        do: ~s(<p class="ebox-quiet">Intet at gøre.</p>),
+        else: ~s(<p class="ebox-todo">#{e(eval["action"])}</p>)
 
-    ~s(<p class="mu-label">Claudes læsning</p>) <>
-      ~s(<p>#{e(eval["summary"])}</p><p>#{e(String.trim(importance))}</p><p>#{e(todo)}</p>)
+    """
+    <section class="ebox-note">
+      <h3>Claudes læsning</h3>
+      <p>#{e(eval["summary"])}</p>
+      #{importance}
+      #{todo}
+    </section>
+    """
   end
 
   # Filing, as in Ebox's own app: an existing folder or a new one, and
-  # optionally a rule for the letters to come.
+  # optionally a rule for the letters to come. The new folder's field shows
+  # only when "Ny mappe…" is chosen, where the host has Ebox's stylesheet.
   defp filing(l, ctx, eval, opts) do
     if Letter.in_inbox?(l) do
       values = opts[:values] || %{}
-      error = if opts[:error], do: ~s(<p class="mu-error">#{e(opts[:error])}</p>), else: ""
+
+      error =
+        if opts[:error], do: ~s(<p class="ebox-error mu-error">#{e(opts[:error])}</p>), else: ""
 
       chosen = values["folder"] || default_folder(ctx)
       new_folder = values["new_folder"] || new_folder_value(ctx)
       rule = values["rule"] || if(eval["recurring"] == true and is_nil(ctx.rule), do: "subject")
 
-      ~s(<p class="mu-label">Arkivér</p>) <>
-        error <>
-        ~s(<form class="mu-form" data-mu-send="arkiver">) <>
-        ~s(<label class="mu-label">Læg i <select name="folder">#{folder_options(ctx.folders, chosen)}</select></label>) <>
-        ~s[<label class="mu-label">Ny mappe (ved "Ny mappe…") <input name="new_folder" value="#{e(new_folder)}" placeholder="Navn eller Over/Navn"></label>] <>
-        ~s(<label class="mu-label">Hvilke breve <select name="rule">#{rule_options(l, rule)}</select></label>) <>
-        ~s(<button class="mu-button">Arkivér</button></form>) <>
+      error <>
+        ~s(<form class="ebox-file" data-mu-send="arkiver">) <>
+        ~s(<label>Arkivér i <select name="folder">#{folder_options(ctx.folders, chosen)}</select></label>) <>
+        ~s(<label class="ebox-newfolder">Ny mappe <input name="new_folder" value="#{e(new_folder)}" placeholder="Navn eller Over/Navn" autocomplete="off"></label>) <>
+        ~s(<select name="rule" aria-label="Hvilke breve">#{rule_options(l, rule)}</select>) <>
+        ~s(<button class="ebox-button ebox-primary">Arkivér</button></form>) <>
         hints(l, ctx, eval)
     else
       ""
@@ -180,8 +223,11 @@ defmodule Ebox.Web.Fragment do
   end
 
   defp rule_options(l, rule) do
-    [{"", "kun dette brev"}, {"subject", "dette og fremtidige som det"},
-     {"sender", "alt fra #{l.sender}"}]
+    [
+      {"", "kun dette brev"},
+      {"subject", "dette og fremtidige som det"},
+      {"sender", "alt fra #{l.sender}"}
+    ]
     |> Enum.map_join("", fn {value, label} ->
       sel = if value == (rule || ""), do: " selected", else: ""
       ~s(<option value="#{value}"#{sel}>#{e(label)}</option>)
@@ -197,32 +243,32 @@ defmodule Ebox.Web.Fragment do
         "Claude foreslår en ny mappe, #{Enum.join(ctx.suggested, "/")}. Den oprettes også i #{system(l)}."
     ]
     |> Enum.filter(&is_binary/1)
-    |> Enum.map_join("", &~s(<p class="mu-meta">#{e(&1)}</p>))
+    |> Enum.map_join("", &~s(<p class="ebox-hint">#{e(&1)}</p>))
   end
 
   defp buttons(l, eval, reading?) do
     reminder = l.meta["reminder"]
 
     remind =
-      ~s(<button class="mu-button mu-button--quiet" data-mu-send="husk">#{if reminder, do: "Påmind mig igen", else: "Påmind mig"}</button>)
+      ~s(<button class="ebox-button" data-mu-send="husk">#{if reminder, do: "Påmind mig igen", else: "Påmind mig"}</button>)
 
     read =
       if reading?,
         do: "",
         else:
-          ~s( <button class="mu-button mu-button--quiet" data-mu-send="laes">#{if eval == %{}, do: "Lad Claude læse det", else: "Læs igen"}</button>)
+          ~s(<button class="ebox-button ebox-quietbutton" data-mu-send="laes">#{if eval == %{}, do: "Lad Claude læse det", else: "Læs igen"}</button>)
 
     set =
       if reminder,
         do:
-          ~s(<p class="mu-meta">Påmindelse sat#{if reminder["due"], do: " til " <> e(reminder["due"]), else: ""}.</p>),
+          ~s(<span class="ebox-done">Påmindelse sat#{if reminder["due"], do: " til " <> e(reminder["due"]), else: ""}</span>),
         else: ""
 
-    ~s(<p>#{remind}#{read}</p>) <> set
+    ~s(<p class="ebox-minor">#{remind}#{read}#{set}</p>)
   end
 
   defp document(%Letter{files: []}, _),
-    do: ~s(<p class="mu-meta">Der blev ikke hentet nogen filer til dette brev.</p>)
+    do: ~s(<p class="ebox-nofiles">Der blev ikke hentet nogen filer til dette brev.</p>)
 
   defp document(l, n) do
     tabs =
@@ -231,18 +277,21 @@ defmodule Ebox.Web.Fragment do
           l.files
           |> Enum.with_index()
           |> Enum.map_join("", fn {f, i} ->
-            label = if i == 0, do: "Brev", else: Ebox.Web.Html.file_label(f["name"])
-            class = if i == n, do: "mu-tab mu-tab--active", else: "mu-tab"
-            ~s(<a class="#{class}" data-mu-state="fil=#{i}">#{e(label)}</a>)
+            label = if i == 0, do: "Brev", else: Html.file_label(f["name"])
+            class = if i == n, do: "ebox-tab ebox-tab-on", else: "ebox-tab"
+
+            ~s(<a class="#{class}" data-mu-state="fil=#{i}">#{e(label)}<span class="ebox-n">#{e(ext(f["name"]))}</span></a>)
           end)
 
-        ~s(<nav class="mu-tabs">#{items}</nav>)
+        ~s(<nav class="ebox-tabs" aria-label="Brev og bilag">#{items}</nav>)
       else
         ""
       end
 
     tabs <> ~s(<div data-mu-doc="#{n}"></div>)
   end
+
+  defp ext(name), do: name |> Path.extname() |> String.trim_leading(".") |> String.downcase()
 
   defp system(%Letter{source: "digitalpost"}), do: "Digital Post"
   defp system(_), do: "e-Boks"

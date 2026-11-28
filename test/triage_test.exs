@@ -440,7 +440,14 @@ defmodule Ebox.TriageTest do
              call.(:describe)
 
     assert d["views"] == ["chip", "card", "page"]
-    assert %{"page" => 1, "documents" => 1, "observable" => 1} = d["protocols"]
+    assert %{"page" => 1, "documents" => 1, "observable" => 1, "styled" => 1} = d["protocols"]
+
+    # Its own stylesheet: only its own names, nothing fetched or fixed.
+    assert {:ok, css} = call.(:style)
+    assert css =~ ".ebox-letter"
+    refute css =~ ~r/@import|@scope|url\(|position\s*:\s*fixed|\\/i
+
+    for [class] <- Regex.scan(~r/\.(-?[a-z][\w-]*)/, css), do: assert(class =~ ~r/^ebox-/)
     assert {:error, :unsupported} = GenServer.call(pid, {:mu, 1, :describe})
 
     # A subject that is markup stays text.
@@ -471,7 +478,7 @@ defmodule Ebox.TriageTest do
     assert card =~ "mu-status--bad"
     assert page =~ "Om &lt;b&gt;noget&lt;/b&gt;"
     assert page =~ ~s(<div data-mu-doc="0"></div>)
-    assert page =~ ~s(<form class="mu-form" data-mu-send="arkiver">)
+    assert page =~ ~s(<form class="ebox-file" data-mu-send="arkiver">)
     assert page =~ ~s(<option value="__new__" selected>)
     assert page =~ ~s(name="new_folder" value="Forsikring/Bil")
     assert {:ok, ^page} = call.({:render, ref, "page", %{"fil" => "99"}})
@@ -515,7 +522,7 @@ defmodule Ebox.TriageTest do
     :ok = :pg.join(:mu, :mu_hosts, self())
 
     assert {:ok, {:draw, again}} = call.({:send, ref, "arkiver", %{"folder" => ""}})
-    assert again =~ ~s(class="mu-error")
+    assert again =~ "mu-error"
     refute again =~ ~r/<script|<iframe/
 
     args = %{"folder" => "__new__", "new_folder" => "Forsikring/Bil", "rule" => ""}

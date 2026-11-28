@@ -15,6 +15,7 @@ defmodule Ebox.Web.Host do
   - `attention`: `Ebox.Attention.list/2`
   - `searchable`: sender and subject
   - `observable`: `changed/1` tells the hosts when a letter changed
+  - `styled`: the page's own look (`Ebox.Web.Style`)
 
   On a page the owner can file the letter (`arkiver`), add a reminder
   (`husk`) and let Claude read it (`laes`), through `Ebox.Actions`, as in
@@ -111,7 +112,8 @@ defmodule Ebox.Web.Host do
         "documents" => 1,
         "attention" => 1,
         "searchable" => 1,
-        "observable" => 1
+        "observable" => 1,
+        "styled" => 1
       },
       "views" => ["chip", "card", "page"],
       "queries" => ["attention", "search"],
@@ -120,6 +122,8 @@ defmodule Ebox.Web.Host do
 
     {{:ok, if(s.home, do: Map.put(describe, "home", s.home), else: describe)}, s}
   end
+
+  defp call(:style, s), do: {{:ok, Ebox.Web.Style.css()}, s}
 
   defp call({:query, "attention", _params}, s) do
     today = Date.utc_today()
