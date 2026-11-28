@@ -11,7 +11,7 @@ defmodule Ebox.Web.Host do
   `docs/interface-archive.md`). It declares no actions.
 
   What needs the owner (`:attention`) is `Ebox.Attention.list/2`: near
-  deadlines, new important letters, and a few older ones a day to clean up.
+  the last 60 days, near deadlines, and a few older letters to clean up.
   """
 
   use GenServer
@@ -21,23 +21,13 @@ defmodule Ebox.Web.Host do
   @scope :mu
   @group {:mu_system, "ebox"}
   @search_limit 50
+  @reindex_after_ms 5_000
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
   @doc "The ref of a letter."
   def ref(%Letter{source: source, mailbox_id: mailbox_id, id: id}),
     do: "ebox:message:#{source}/#{mailbox_id}/#{id}"
-
-  @doc "The letter a ref names, or nil."
-  def find(archive, ref) do
-    with "ebox:message:" <> id <- ref,
-         [source, mailbox_id, message_id] when message_id != "" <-
-           String.split(id, "/", parts: 3) do
-      Letter.find(archive, Letter.key(source, mailbox_id, message_id))
-    else
-      _ -> nil
-    end
-  end
 
   @impl true
   def init(opts) do
@@ -52,17 +42,19 @@ defmodule Ebox.Web.Host do
      %{
        archive: Keyword.fetch!(opts, :archive),
        url: Keyword.fetch!(opts, :url),
-       home: opts[:home]
+       home: opts[:home],
+       index: %{},
+       indexed_at: nil
      }}
   end
 
   @impl true
   def handle_call({:mu, 1, request}, _from, state) do
-    reply =
+    {reply, state} =
       try do
-        answer(request, state)
+        call(request, state)
       rescue
-        e -> {:error, Exception.message(e)}
+        e -> {{:error, Exception.message(e)}, state}
       end
 
     {:reply, reply, state}
@@ -80,20 +72,6 @@ defmodule Ebox.Web.Host do
     }
 
     {:ok, if(s.home, do: Map.put(describe, "home", s.home), else: describe)}
-  end
-
-  defp answer({:render, ref, view}, s) when view in ["chip", "card"] do
-    case find(s.archive, ref) do
-      nil -> {:error, :unknown_ref}
-      letter -> {:ok, render(letter, view)}
-    end
-  end
-
-  defp answer({:locate, ref}, s) do
-    case find(s.archive, ref) do
-      nil -> {:error, :unknown_ref}
-      letter -> {:ok, s.url.(letter.key)}
-    end
   end
 
   defp answer(:attention, s) do
@@ -124,6 +102,76 @@ defmodule Ebox.Web.Host do
 
   defp answer({:act, _action, _ref}, _), do: {:error, "Ebox har ingen handlinger"}
   defp answer(_, _), do: {:error, :unsupported}
+
+  # Lookups by ref go through the index, which they keep up to date.
+  defp call({:render, ref, view}, s) when view in ["chip", "card"] do
+    case lookup(s, ref) do
+      {nil, s} -> {{:error, :unknown_ref}, s}
+      {letter, s} -> {{:ok, render(letter, view)}, s}
+    end
+  end
+
+  defp call({:locate, ref}, s) do
+    case lookup(s, ref) do
+      {nil, s} -> {{:error, :unknown_ref}, s}
+      {letter, s} -> {{:ok, s.url.(letter.key)}, s}
+    end
+  end
+
+  defp call(request, s), do: {answer(request, s), s}
+
+  # Where each letter's .json is, by key. A lookup reads only that file. When
+  # it is not there (filed elsewhere, or new since), the index is made again
+  # from the archive. For refs it has never seen, at most once every few
+  # seconds, so refs that do not exist cannot make every call read the whole
+  # archive.
+  defp lookup(s, ref) do
+    with key when is_binary(key) <- key(ref) do
+      case load(s.index[key], key) do
+        nil ->
+          s = reindex(s, Map.has_key?(s.index, key))
+          {load(s.index[key], key), s}
+
+        letter ->
+          {letter, s}
+      end
+    else
+      _ -> {nil, s}
+    end
+  end
+
+  defp key("ebox:message:" <> id) do
+    case String.split(id, "/", parts: 3) do
+      [source, mailbox_id, message_id] when message_id != "" ->
+        Letter.key(source, mailbox_id, message_id)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp key(_), do: nil
+
+  defp load(nil, _key), do: nil
+
+  defp load(path, key) do
+    case Letter.load(path) do
+      {:ok, %Letter{key: ^key} = letter} -> letter
+      _ -> nil
+    end
+  end
+
+  # A letter the index knows but no longer finds has moved: always look again.
+  defp reindex(s, moved?) do
+    now = System.monotonic_time(:millisecond)
+
+    if (not moved? and s.indexed_at) && now - s.indexed_at < @reindex_after_ms do
+      s
+    else
+      index = Map.new(Letter.all(s.archive), &{&1.key, &1.json_path})
+      %{s | index: index, indexed_at: now}
+    end
+  end
 
   defp render(l, "chip") do
     ~s(<span class="mu-chip"><span class="mu-title">#{e(l.title)}</span> ) <>

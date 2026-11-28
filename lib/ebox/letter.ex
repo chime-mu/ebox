@@ -55,8 +55,19 @@ defmodule Ebox.Letter do
     end)
   end
 
-  @doc "The letters in the inboxes."
-  def inbox(archive), do: archive |> all() |> Enum.filter(&in_inbox?/1)
+  @doc "The letters in the inboxes. Reads only the inbox directories."
+  def inbox(archive) do
+    archive
+    |> Path.join("*/*/#{@inbox}/**/*.json")
+    |> Path.wildcard()
+    |> Enum.flat_map(fn path ->
+      case load(path) do
+        {:ok, letter} -> [letter]
+        _ -> []
+      end
+    end)
+    |> Enum.filter(&in_inbox?/1)
+  end
 
   @doc "Reads one letter."
   @spec load(Path.t()) :: {:ok, t()} | {:error, term()}

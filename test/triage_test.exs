@@ -455,6 +455,13 @@ defmodule Ebox.TriageTest do
     end
 
     assert card =~ "mu-status--bad"
+
+    # Filed elsewhere right after: still found, at once.
+    moved_dir = Path.join(Path.dirname(Path.dirname(n2.json_path)), "Bank")
+    moved = Path.join(moved_dir, Path.basename(n2.json_path))
+    File.rename!(n2.json_path, moved)
+    assert {:ok, ^card} = call.({:render, ref, "card"})
+    File.rename!(moved, n2.json_path)
     assert {:ok, "http://127.0.0.1:4100/letter/" <> key} = call.({:locate, ref})
     assert key == n2.key
 
