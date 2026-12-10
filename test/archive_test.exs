@@ -198,4 +198,26 @@ defmodule Ebox.ArchiveTest do
     assert FakeEboksApi.get_message(fake, "E1").unread == true
     assert {"own", "E1", %{"unread" => true}} in FakeEboksApi.writes(fake)
   end
+
+  describe "e-Boks token refusals" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "ebox-refuse-test-#{System.unique_integer([:positive])}")
+      device = %{Device.generate() | cpr: "0101901234", activated: true}
+      :ok = Device.save(device, dir)
+      :ok = DigitalPost.save_tokens(FakeDigitalPost.tokens(0), dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      %{dir: dir, device: device}
+    end
+
+    test "a brief failed.checkusertoken is waited out", %{dir: dir, device: device} do
+      FakeDigitalPost.start(device_id: device.id, token_refusals: 2)
+      assert {:ok, eb} = Ebox.Eboks.connect(dir: dir)
+      assert [%{own: true} | _] = Ebox.Eboks.mailboxes(eb)
+    end
+
+    test "a lasting refusal is reported, after a bounded number of tries", %{dir: dir, device: device} do
+      FakeDigitalPost.start(device_id: device.id, token_refusals: 10)
+      assert {:error, %Ebox.Error{step: :eboks_token, status: 400}} = Ebox.Eboks.connect(dir: dir)
+    end
+  end
 end

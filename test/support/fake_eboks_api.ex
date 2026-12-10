@@ -19,7 +19,8 @@ defmodule Ebox.FakeEboksApi do
       messages: opts[:eboks_messages] || default_messages(),
       writes: [],
       content_reads: [],
-      new_folders: []
+      new_folders: [],
+      token_refusals: opts[:token_refusals] || 0
     }
   end
 
@@ -39,6 +40,20 @@ defmodule Ebox.FakeEboksApi do
     form = URI.decode_query(body)
     device_id = Agent.get(agent, & &1.eboks.device_id)
 
+    refuse? =
+      Agent.get_and_update(agent, fn state ->
+        left = state.eboks.token_refusals
+        {left > 0, put_in(state.eboks.token_refusals, max(left - 1, 0))}
+      end)
+
+    if refuse? do
+      conn |> put_status(400) |> Req.Test.json(%{error: "failed.checkusertoken"})
+    else
+      token_answer(conn, form, device_id)
+    end
+  end
+
+  defp token_answer(conn, form, device_id) do
     if form["grant_type"] == "usertoken" and form["usertoken"] == "user-token" and
          form["deviceid"] == device_id do
       Req.Test.json(conn, %{

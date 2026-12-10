@@ -201,12 +201,30 @@ defmodule Ebox.Eboks do
       {:ok, state}
     else
       with {:ok, dp_token} <- DigitalPost.access_token(state.dp),
-           {:ok, %{"access_token" => token}} <- Auth.eboks_token(dp_token, state.device) do
+           {:ok, %{"access_token" => token}} <- eboks_token(dp_token, state.device, 2) do
         {:ok, %{state | token: token, renewed_at: now()}}
       else
         {:ok, other} -> {:error, unexpected(:eboks_token, other)}
         {:error, _} = error -> error
       end
+    end
+  end
+
+  # e-Boks has been seen to refuse a token ("failed.checkusertoken") when asked
+  # again within seconds of the previous one, e.g. right after registering the
+  # device. It works a little later, so wait and try again, a couple of times.
+  defp eboks_token(dp_token, device, retries) do
+    case Auth.eboks_token(dp_token, device) do
+      {:error, %Error{status: 400, message: message}} = error when retries > 0 ->
+        if message =~ "checkusertoken" do
+          Process.sleep(Application.get_env(:ebox, :usertoken_retry_delay, 8_000))
+          eboks_token(dp_token, device, retries - 1)
+        else
+          error
+        end
+
+      other ->
+        other
     end
   end
 
