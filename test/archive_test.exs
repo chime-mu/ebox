@@ -199,6 +199,26 @@ defmodule Ebox.ArchiveTest do
     assert {"own", "E1", %{"unread" => true}} in FakeEboksApi.writes(fake)
   end
 
+  test "a run that died before putting a letter back to unread is healed by the next", %{
+    fake: fake,
+    archive: archive
+  } do
+    # E2 is listed as read, as it would be after an interrupted download; the
+    # marker left by that run says it was unread before.
+    conns = Ebox.CLI.connect_sources!()
+    parts = Ebox.CLI.ok!(Ebox.Archive.plan(conns, archive, skip_inbox: true))
+    entry = parts |> Enum.flat_map(& &1.entries) |> Enum.find(&(&1.message.id == "E2"))
+    refute entry.message.unread
+    marker = Ebox.Archive.unread_marker(entry)
+    File.mkdir_p!(Path.dirname(marker))
+    File.write!(marker, "")
+
+    Mix.Tasks.Ebox.Archive.run([archive, "--skip-inbox"])
+
+    assert {"own", "E2", %{"unread" => true}} in FakeEboksApi.writes(fake)
+    refute File.exists?(marker)
+  end
+
   describe "e-Boks token refusals" do
     setup do
       dir = Path.join(System.tmp_dir!(), "ebox-refuse-test-#{System.unique_integer([:positive])}")

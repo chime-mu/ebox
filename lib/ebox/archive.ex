@@ -312,6 +312,13 @@ defmodule Ebox.Archive do
         message
       end
 
+    # Downloading marks the letter read. Note on disk that it was unread before
+    # the first download, so a run that dies before putting it back (the call
+    # has been seen to time out) is repaired by the next run.
+    pending = unread_marker(entry)
+    was_unread = entry.message.unread or File.exists?(pending)
+    if was_unread, do: write(pending, "")
+
     files =
       for {file, name} <- filenames(:eboks, message) do
         write(Path.join(entry.dir, name), ok!(Eboks.content(eb, part.mailbox, message, file)))
@@ -319,8 +326,9 @@ defmodule Ebox.Archive do
       end
 
     restored =
-      if entry.message.unread do
-        :ok = ok!(Eboks.update(eb, part.mailbox, message, %{unread: true}))
+      if was_unread do
+        :ok = ok!(restore_unread(eb, part.mailbox, message, 5))
+        File.rm(pending)
         1
       else
         0
@@ -328,6 +336,22 @@ defmodule Ebox.Archive do
 
     write_meta(part, entry, message, files)
     restored
+  end
+
+  @doc false
+  def unread_marker(entry),
+    do: Path.join(entry.dir, "." <> base(:eboks, entry.message) <> ".unread-pending")
+
+  # Setting unread again is idempotent, so it is safe to repeat after a timeout.
+  defp restore_unread(eb, mailbox, message, tries) do
+    case Eboks.update(eb, mailbox, message, %{unread: true}) do
+      {:error, _} when tries > 1 ->
+        Process.sleep(Application.get_env(:ebox, :unread_retry_delay, 10_000))
+        restore_unread(eb, mailbox, message, tries - 1)
+
+      other ->
+        other
+    end
   end
 
   defp write_meta(part, entry, message, files) do
