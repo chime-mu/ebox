@@ -288,10 +288,20 @@ defmodule Ebox.Archive do
   defp store(conns, %{source: :digitalpost} = part, entry) do
     dp = conns.digitalpost
 
+    # A file the service itself no longer has (404) must not stop the whole
+    # archive: note it in the metadata as unavailable and carry on.
     files =
       for {file, name} <- filenames(:digitalpost, entry.message) do
-        write(Path.join(entry.dir, name), ok!(DigitalPost.content(dp, entry.message, file)))
-        %{"name" => name, "id" => file.id, "document" => file.document_id, "size" => file.size}
+        info = %{"name" => name, "id" => file.id, "document" => file.document_id, "size" => file.size}
+
+        case DigitalPost.content(dp, entry.message, file) do
+          {:error, %Ebox.Error{status: 404}} ->
+            Map.put(info, "unavailable", true)
+
+          result ->
+            write(Path.join(entry.dir, name), ok!(result))
+            info
+        end
       end
 
     write_meta(part, entry, entry.message, files)
@@ -312,6 +322,13 @@ defmodule Ebox.Archive do
         message
       end
 
+    # Downloading marks the letter read. Note on disk that it was unread before
+    # the first download, so a run that dies before putting it back (the call
+    # has been seen to time out) is repaired by the next run.
+    pending = unread_marker(entry)
+    was_unread = entry.message.unread or File.exists?(pending)
+    if was_unread, do: write(pending, "")
+
     files =
       for {file, name} <- filenames(:eboks, message) do
         write(Path.join(entry.dir, name), ok!(Eboks.content(eb, part.mailbox, message, file)))
@@ -319,8 +336,9 @@ defmodule Ebox.Archive do
       end
 
     restored =
-      if entry.message.unread do
-        :ok = ok!(Eboks.update(eb, part.mailbox, message, %{unread: true}))
+      if was_unread do
+        :ok = ok!(restore_unread(eb, part.mailbox, message, 5))
+        File.rm(pending)
         1
       else
         0
@@ -328,6 +346,22 @@ defmodule Ebox.Archive do
 
     write_meta(part, entry, message, files)
     restored
+  end
+
+  @doc false
+  def unread_marker(entry),
+    do: Path.join(entry.dir, "." <> base(:eboks, entry.message) <> ".unread-pending")
+
+  # Setting unread again is idempotent, so it is safe to repeat after a timeout.
+  defp restore_unread(eb, mailbox, message, tries) do
+    case Eboks.update(eb, mailbox, message, %{unread: true}) do
+      {:error, _} when tries > 1 ->
+        Process.sleep(Application.get_env(:ebox, :unread_retry_delay, 10_000))
+        restore_unread(eb, mailbox, message, tries - 1)
+
+      other ->
+        other
+    end
   end
 
   defp write_meta(part, entry, message, files) do
@@ -428,8 +462,12 @@ defmodule Ebox.Archive do
           do: note(acc, "read state changed since archiving", meta),
           else: acc
 
-      Enum.reduce(files, acc, fn file, acc ->
-        check_file(acc, Path.join(entry.dir, file["name"]), file["size"])
+      Enum.reduce(files, acc, fn
+        %{"unavailable" => true} = file, acc ->
+          note(acc, "the service no longer has this file", Path.join(entry.dir, file["name"]))
+
+        file, acc ->
+          check_file(acc, Path.join(entry.dir, file["name"]), file["size"])
       end)
     else
       {:error, :enoent} -> problem(acc, "missing", meta)

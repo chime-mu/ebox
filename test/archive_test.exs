@@ -198,4 +198,74 @@ defmodule Ebox.ArchiveTest do
     assert FakeEboksApi.get_message(fake, "E1").unread == true
     assert {"own", "E1", %{"unread" => true}} in FakeEboksApi.writes(fake)
   end
+
+  test "a run that died before putting a letter back to unread is healed by the next", %{
+    fake: fake,
+    archive: archive
+  } do
+    # E2 is listed as read, as it would be after an interrupted download; the
+    # marker left by that run says it was unread before.
+    conns = Ebox.CLI.connect_sources!()
+    parts = Ebox.CLI.ok!(Ebox.Archive.plan(conns, archive, skip_inbox: true))
+    entry = parts |> Enum.flat_map(& &1.entries) |> Enum.find(&(&1.message.id == "E2"))
+    refute entry.message.unread
+    marker = Ebox.Archive.unread_marker(entry)
+    File.mkdir_p!(Path.dirname(marker))
+    File.write!(marker, "")
+
+    Mix.Tasks.Ebox.Archive.run([archive, "--skip-inbox"])
+
+    assert {"own", "E2", %{"unread" => true}} in FakeEboksApi.writes(fake)
+    refute File.exists?(marker)
+  end
+
+  test "a Digital Post file the service has lost is noted, and the rest is archived", %{
+    archive: archive
+  } do
+    device = %{Device.generate() | cpr: "0101901234", activated: true}
+    :ok = Device.save(device, System.get_env("EBOX_HOME"))
+
+    FakeDigitalPost.start(
+      device_id: device.id,
+      messages: [FakeDigitalPost.message(4), FakeDigitalPost.message(5)],
+      gone: ["msg-4"]
+    )
+
+    Mix.Tasks.Ebox.Archive.run([archive, "--only", "digitalpost"])
+    _ = lines()
+
+    metas =
+      archive |> Path.join("**/*.json") |> Path.wildcard() |> Enum.map(&JSON.decode!(File.read!(&1)))
+
+    assert length(metas) == 2
+    lost = Enum.find(metas, &(&1["message"]["id"] == "msg-4"))
+    kept = Enum.find(metas, &(&1["message"]["id"] == "msg-5"))
+    assert Enum.all?(lost["files"], & &1["unavailable"])
+    refute Enum.any?(kept["files"], & &1["unavailable"])
+
+    Mix.Tasks.Ebox.Verify.run([archive, "--only", "digitalpost"])
+    assert Enum.any?(lines(), &(&1 =~ "0 problem(s)" and &1 =~ "note"))
+  end
+
+  describe "e-Boks token refusals" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "ebox-refuse-test-#{System.unique_integer([:positive])}")
+      device = %{Device.generate() | cpr: "0101901234", activated: true}
+      :ok = Device.save(device, dir)
+      :ok = DigitalPost.save_tokens(FakeDigitalPost.tokens(0), dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      %{dir: dir, device: device}
+    end
+
+    test "a brief failed.checkusertoken is waited out", %{dir: dir, device: device} do
+      FakeDigitalPost.start(device_id: device.id, token_refusals: 2)
+      assert {:ok, eb} = Ebox.Eboks.connect(dir: dir)
+      assert [%{own: true} | _] = Ebox.Eboks.mailboxes(eb)
+    end
+
+    test "a lasting refusal is reported, after a bounded number of tries", %{dir: dir, device: device} do
+      FakeDigitalPost.start(device_id: device.id, token_refusals: 10)
+      assert {:error, %Ebox.Error{step: :eboks_token, status: 400}} = Ebox.Eboks.connect(dir: dir)
+    end
+  end
 end

@@ -29,6 +29,7 @@ defmodule Ebox.FakeDigitalPost do
           messages: opts[:messages] || default_messages(),
           writes: 0,
           folders: [],
+          gone: opts[:gone] || [],
           eboks: Ebox.FakeEboksApi.initial(opts)
         }
       end)
@@ -195,11 +196,16 @@ defmodule Ebox.FakeDigitalPost do
            "content"
          ],
          conn,
-         _agent
+         agent
        ) do
-    conn
-    |> put_resp_content_type("application/pdf")
-    |> send_resp(200, pdf(message, document, file))
+    # Messages named in `gone:` have lost their files, as happens in production.
+    if message in Agent.get(agent, & &1.gone) do
+      error(conn, 404, "ResourceNotFoundException")
+    else
+      conn
+      |> put_resp_content_type("application/pdf")
+      |> send_resp(200, pdf(message, document, file))
+    end
   end
 
   # PATCH a message: If-Match must name its current version; each change
