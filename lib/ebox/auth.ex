@@ -36,6 +36,9 @@ defmodule Ebox.Auth do
   @eboks_client "MobileApp-Short-Custom-id"
   @eboks_secret "QmaENW6MeYwwjzF5"
 
+  # The password check has been seen to take longer than Req's 15 s default.
+  @slow_timeout 60_000
+
   defstruct [:url, :state, :code_verifier]
 
   @type t :: %__MODULE__{url: String.t(), state: String.t(), code_verifier: String.t()}
@@ -111,17 +114,38 @@ defmodule Ebox.Auth do
           {:ok, Device.t(), map()} | {:error, Error.t()}
   def activate(%__MODULE__{} = auth, code, %Device{} = device, password) do
     with {:ok, %{"access_token" => digitalpost_token} = digitalpost} <- exchange_code(auth, code),
-         {:ok, %{"access_token" => token}} <- eboks_token(digitalpost_token, device),
+         {:ok, device} <- register_device(digitalpost_token, device, password) do
+      {:ok, device, digitalpost}
+    end
+  end
+
+  @doc """
+  Registers the device on the e-Boks account, given a valid Digital Post
+  access token: checks the mobile-access password, reads the profile and
+  uploads the public key. No MitID is involved, so this step can be repeated
+  from a stored Digital Post login (`mix ebox.device`) when it fails.
+
+  The password is submitted exactly once and never retried automatically.
+  """
+  @spec register_device(String.t(), Device.t(), String.t()) ::
+          {:ok, Device.t()} | {:error, Error.t()}
+  def register_device(digitalpost_token, %Device{} = device, password) do
+    with {:ok, %{"access_token" => token}} <- eboks_token(digitalpost_token, device),
          {:ok, _} <-
            post(:verify_password, @mobile_api <> "/user/mobileaccess/password/verify",
              form: [password: password],
-             auth: {:bearer, token}
+             auth: {:bearer, token},
+             receive_timeout: @slow_timeout
            ),
          {:ok, %{"identity" => cpr} = profile} <-
-           request(:profile, :get, @mobile_api <> "/user/profile", auth: {:bearer, token}),
+           request(:profile, :get, @mobile_api <> "/user/profile",
+             auth: {:bearer, token},
+             receive_timeout: @slow_timeout
+           ),
          {:ok, _} <-
            request(:register_device, :put, @mobile_api <> "/user/current/device",
              auth: {:bearer, token},
+             receive_timeout: @slow_timeout,
              json: %{
                id: device.id,
                key: Device.public_key(device),
@@ -129,7 +153,7 @@ defmodule Ebox.Auth do
                os: "elixir"
              }
            ) do
-      {:ok, %{device | cpr: cpr, name: profile["name"], activated: true}, digitalpost}
+      {:ok, %{device | cpr: cpr, name: profile["name"], activated: true}}
     else
       {:error, %Error{}} = error ->
         error

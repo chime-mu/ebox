@@ -81,6 +81,35 @@ defmodule Ebox.AuthTest do
       assert FakeActivation.get(fake, :registered) == nil
     end
 
+    test "the MitID login is stored before the password step and survives its failure" do
+      dir = Path.join(System.tmp_dir!(), "ebox-test-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      device = Device.generate()
+      fake = FakeActivation.start(device)
+      auth = Auth.start(device)
+      FakeActivation.expect_code_challenge(fake, auth.url)
+      callback = "eboksdk://ngdpoidc/callback?code=the-code&state=#{auth.state}\n"
+
+      assert :ok = Ebox.DigitalPost.authorize(auth, callback, dir: dir)
+      assert Ebox.DigitalPost.logged_in?(dir: dir)
+      stored = JSON.decode!(File.read!(Path.join(dir, "digitalpost.json")))
+      assert stored["refresh_token"] == "dp-refresh"
+
+      # A wrong password fails without touching the stored login or the account.
+      assert {:error, %Ebox.Error{step: :verify_password}} =
+               Auth.register_device(stored["access_token"], device, "wrong")
+
+      assert FakeActivation.get(fake, :registered) == nil
+      assert Ebox.DigitalPost.logged_in?(dir: dir)
+
+      # The retry needs no new code (no MitID): only the stored token.
+      assert {:ok, %Device{activated: true, cpr: "0101901234"}} =
+               Auth.register_device(stored["access_token"], device, FakeActivation.password())
+
+      assert FakeActivation.get(fake, :registered)["id"] == device.id
+    end
+
     test "parse_callback accepts a bare code and rejects mismatches" do
       auth = Auth.start(Device.generate())
       assert Auth.parse_callback(auth, "  abc123 ") == {:ok, "abc123"}

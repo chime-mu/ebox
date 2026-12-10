@@ -20,6 +20,7 @@ defmodule Mix.Tasks.Ebox.Auth do
   use Mix.Task
 
   alias Ebox.{Auth, CLI, Device}
+  # (e-Boks device registration lives in Mix.Tasks.Ebox.Device)
 
   @impl true
   def run(args) do
@@ -33,7 +34,9 @@ defmodule Mix.Tasks.Ebox.Auth do
         _ -> Device.generate()
       end
 
-    password = CLI.password()
+    # Keep the device across attempts, so a later `mix ebox.device` registers
+    # the same one this login was made for.
+    Device.save(device)
     auth = Auth.start(device)
 
     Mix.shell().info("""
@@ -51,38 +54,18 @@ defmodule Mix.Tasks.Ebox.Auth do
        The code in it is short-lived, so paste it promptly.
     """)
 
-    code =
-      "Paste the eboksdk:// address: "
-      |> IO.gets()
-      |> to_string()
-      |> then(&Auth.parse_callback(auth, &1))
-      |> CLI.ok!()
+    callback = "Paste the eboksdk:// address: " |> IO.gets() |> to_string()
 
-    device =
-      case Auth.activate(auth, code, device, password) do
-        {:ok, device, digital_post} ->
-          Device.save(device)
+    # The MitID login is stored before anything else can fail, so a problem
+    # with the e-Boks password never costs another MitID login.
+    CLI.ok!(Ebox.DigitalPost.authorize(auth, callback))
 
-          with {:error, error} <- Ebox.DigitalPost.save_tokens(digital_post),
-               do: Mix.raise(Exception.message(error))
+    Mix.shell().info("""
 
-          device
+    MitID login saved. Digital Post (mail from public authorities) works from
+    now on: mix ebox.archive DIR --only digitalpost
+    """)
 
-        {:error, error} ->
-          Mix.raise(Exception.message(error))
-      end
-
-    Mix.shell().info("Device #{device.id} registered for #{device.name || "your account"}.")
-
-    case Ebox.Eboks.connect() do
-      {:ok, eb} ->
-        names = Enum.map_join(Ebox.Eboks.mailboxes(eb), ", ", & &1.name)
-        Mix.shell().info("Login works. e-Boks mailboxes: #{names}. Next: mix ebox.archive DIR")
-
-      {:error, error} ->
-        Mix.raise(
-          "Device was registered, but the test login failed: " <> Exception.message(error)
-        )
-    end
+    Mix.Tasks.Ebox.Device.register(device)
   end
 end

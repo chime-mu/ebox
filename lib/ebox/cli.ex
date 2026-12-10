@@ -18,6 +18,20 @@ defmodule Ebox.CLI do
     end
   end
 
+  @doc "Like `password/0`, but an empty answer means `:skip`."
+  def password_or_skip do
+    case System.get_env("EBOX_PASSWORD") do
+      password when is_binary(password) and password != "" ->
+        password
+
+      _ ->
+        case prompt_hidden("e-Boks mobile-access password (Enter to skip e-Boks for now): ") do
+          "" -> :skip
+          password -> password
+        end
+    end
+  end
+
   @doc """
   Opens the connections the tasks work with: Digital Post and e-Boks (both
   from the one stored login), or only the one named by `--only`.
@@ -43,7 +57,7 @@ defmodule Ebox.CLI do
 
     try do
       case IO.gets(prompt) do
-        value when is_binary(value) -> String.trim_trailing(value, "\n")
+        value when is_binary(value) -> String.trim_trailing(value, "\n") |> String.trim_trailing("\r")
         _ -> Mix.raise("no password given (set EBOX_PASSWORD for non-interactive use)")
       end
     after
