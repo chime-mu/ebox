@@ -219,6 +219,34 @@ defmodule Ebox.ArchiveTest do
     refute File.exists?(marker)
   end
 
+  test "a Digital Post file the service has lost is noted, and the rest is archived", %{
+    archive: archive
+  } do
+    device = %{Device.generate() | cpr: "0101901234", activated: true}
+    :ok = Device.save(device, System.get_env("EBOX_HOME"))
+
+    FakeDigitalPost.start(
+      device_id: device.id,
+      messages: [FakeDigitalPost.message(4), FakeDigitalPost.message(5)],
+      gone: ["msg-4"]
+    )
+
+    Mix.Tasks.Ebox.Archive.run([archive, "--only", "digitalpost"])
+    _ = lines()
+
+    metas =
+      archive |> Path.join("**/*.json") |> Path.wildcard() |> Enum.map(&JSON.decode!(File.read!(&1)))
+
+    assert length(metas) == 2
+    lost = Enum.find(metas, &(&1["message"]["id"] == "msg-4"))
+    kept = Enum.find(metas, &(&1["message"]["id"] == "msg-5"))
+    assert Enum.all?(lost["files"], & &1["unavailable"])
+    refute Enum.any?(kept["files"], & &1["unavailable"])
+
+    Mix.Tasks.Ebox.Verify.run([archive, "--only", "digitalpost"])
+    assert Enum.any?(lines(), &(&1 =~ "0 problem(s)" and &1 =~ "note"))
+  end
+
   describe "e-Boks token refusals" do
     setup do
       dir = Path.join(System.tmp_dir!(), "ebox-refuse-test-#{System.unique_integer([:positive])}")
